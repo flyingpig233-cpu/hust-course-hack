@@ -4,8 +4,11 @@
 //! the platform, then reads the webview's cookies (including HttpOnly) and
 //! verifies them before adopting the session:
 //!
-//! * HUST — `smartcourse.hust.edu.cn/passport` → HUST unified authentication
-//!   (`pass.hust.edu.cn/cas/login`) → course-list API verification.
+//! * HUST — the portal root `https://smartcourse.hust.edu.cn/`, which runs the
+//!   platform's standard SSO chain (portal → `/sso/login/3rd` → HUST CAS →
+//!   back) and sets the Chaoxing identity cookies on `.hust.edu.cn` that the
+//!   course-list API requires. The old `/passport` entry skips that chain and
+//!   no longer yields a session the API accepts (verified 2026-10-30).
 //! * Zhihuishu (知到) — `onlineweb.zhihuishu.com/onlinestuh5` → Zhihuishu
 //!   passport → `getLoginUserInfo` verification.
 //! * Ulearning (优学院 / U学) — `umooc.ulearning.cn/pc.html#/login` → the
@@ -13,7 +16,9 @@
 //!
 //! The login window uses its own temporary WebView2 data directory so no
 //! platform session is left in the app's main webview profile. The directory is
-//! deleted when the window is destroyed.
+//! deleted when the window is destroyed. (On macOS WKWebView ignores
+//! `data_directory`, so the login window shares the app's default WebKit store
+//! and `close_login_window` clears it instead.)
 
 use crate::state::{
     AppState, HustSession, Platform, Session, SessionClient, SessionInfo, UlSession, ZhsSession,
@@ -49,7 +54,12 @@ const LOGIN_DIR_PREFIX: &str = "hust-course-hack-login-";
 pub(crate) const WEBVIEW2_EXAM_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,ThirdPartyCookieBlocking";
 
-const HUST_ENTRY: &str = "https://smartcourse.hust.edu.cn/passport";
+// The portal root is the platform's real login entry: it runs the standard
+// SSO chain (root -> /sso/login/3rd -> CAS -> back) which sets the Chaoxing
+// identity cookies (_uid/vc/vc2/vc3/... on .hust.edu.cn) that the course-list
+// API requires. The old /passport entry skips that chain and produces a
+// session the API rejects.
+const HUST_ENTRY: &str = "https://smartcourse.hust.edu.cn/";
 const HUST_HOST: &str = "smartcourse.hust.edu.cn";
 
 const ZHS_ENTRY: &str = "https://onlineweb.zhihuishu.com/onlinestuh5";
@@ -155,7 +165,17 @@ pub fn open_login_window(app: &AppHandle, platform: Platform) -> Result<(), Stri
         .inner_size(1000.0, 800.0)
         .min_inner_size(860.0, 620.0)
         .center()
-        .additional_browser_args(WEBVIEW2_EXAM_BROWSER_ARGS)
+        .additional_browser_args(WEBVIEW2_EXAM_BROWSER_ARGS);
+    // The session is created under the adopting client's User-Agent, so the
+    // crawler presents the same one the platform bound the session to.
+    let builder = match platform {
+        Platform::Hust => builder.user_agent(hust_course_hack::USER_AGENT),
+        Platform::Zhihuishu => builder.user_agent(hust_course_hack::zhihuishu::ZHS_USER_AGENT),
+        Platform::Ulearning => {
+            builder.user_agent(hust_course_hack::ulearning::client::UL_USER_AGENT)
+        }
+    };
+    let builder = builder
         .data_directory(data_dir.clone())
         .on_page_load(move |window, payload| {
             if payload.event() != PageLoadEvent::Finished {
@@ -174,7 +194,7 @@ pub fn open_login_window(app: &AppHandle, platform: Platform) -> Result<(), Stri
             let app = window.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = try_finish_login(app, platform).await {
-                    log::debug!("login validation skipped: {error:#}");
+                    log::warn!("login validation failed: {error:#}");
                 }
             });
         });
@@ -262,6 +282,13 @@ fn is_platform_page(platform: Platform, url: &Url) -> bool {
     }
 }
 
+/// How many cookie-read + verification rounds a login check runs. Later
+/// rounds pick up cookies that the platform only sets after the landing page
+/// has finished loading (the HUST Chaoxing identity arrives through a
+/// JavaScript-driven SSO hop).
+const LOGIN_CHECK_ATTEMPTS: u32 = 5;
+const LOGIN_CHECK_RETRY_DELAY: Duration = Duration::from_secs(3);
+
 async fn try_finish_login(app: AppHandle, platform: Platform) -> Result<()> {
     let state = app.state::<AppState>();
     if state.platform() == Some(platform) {
@@ -277,26 +304,75 @@ async fn try_finish_login(app: AppHandle, platform: Platform) -> Result<()> {
         .iter()
         .map(|url| Url::parse(url).context("invalid login cookie URL"))
         .collect::<Result<Vec<_>>>()?;
-    let app_for_cookies = app.clone();
-    let cookies =
-        tauri::async_runtime::spawn_blocking(move || read_login_cookies(&app_for_cookies, &urls))
-            .await
-            .map_err(|error| anyhow!("cookie task failed: {error}"))??;
 
-    if cookies.is_empty() {
-        return Ok(());
+    for attempt in 1..=LOGIN_CHECK_ATTEMPTS {
+        let app_for_cookies = app.clone();
+        let urls_for_task = urls.clone();
+        let cookies = tauri::async_runtime::spawn_blocking(move || {
+            read_login_cookies(&app_for_cookies, &urls_for_task)
+        })
+        .await
+        .map_err(|error| anyhow!("cookie task failed: {error}"))??;
+
+        if cookies.is_empty() {
+            log::info!("login check {attempt}: no {} cookies yet", platform.label());
+        } else {
+            log::info!(
+                "login check {attempt}: {} {} cookies",
+                cookies.len(),
+                platform.label()
+            );
+            for record in &cookies {
+                log::debug!(
+                    "login cookie: {} @ {} host_only={} path={} vlen={}",
+                    record.name,
+                    record.domain,
+                    !record.include_subdomains,
+                    record.path,
+                    record.value.len()
+                );
+            }
+            let result = match platform {
+                Platform::Hust => finish_hust_login(&app, &state, cookies).await,
+                Platform::Zhihuishu => finish_zhs_login(&app, &state, cookies).await,
+                Platform::Ulearning => finish_ul_login(&app, &state, cookies).await,
+            };
+            if let Err(error) = result {
+                log::warn!("login check {attempt}: {error:#}");
+            }
+        }
+
+        if state.platform() == Some(platform) {
+            return Ok(());
+        }
+        if attempt < LOGIN_CHECK_ATTEMPTS {
+            tokio::time::sleep(LOGIN_CHECK_RETRY_DELAY).await;
+        }
     }
 
-    match platform {
-        Platform::Hust => finish_hust_login(&app, &state, cookies).await,
-        Platform::Zhihuishu => finish_zhs_login(&app, &state, cookies).await,
-        Platform::Ulearning => finish_ul_login(&app, &state, cookies).await,
+    log::warn!(
+        "login check gave up after {LOGIN_CHECK_ATTEMPTS} attempts: the {} session never \
+         authorized its API",
+        platform.label()
+    );
+
+    // HUST last resort: let the login webview itself visit the course-list
+    // URL. The platform may only establish the fyportal session through a
+    // browser SSO hop; the resulting page load re-triggers the check above.
+    if platform == Platform::Hust
+        && state.begin_login_probe()
+        && let Some(window) = app.get_webview_window(LOGIN_LABEL)
+    {
+        let url = "https://smartcourse.hust.edu.cn/fyportal-smartcourse/fyportal/wfw/courselist/getStudyCourse?sectionId=0";
+        log::warn!("probing the course-list URL in the login webview: {url}");
+        let _ = window.eval(format!("location.href = '{url}'"));
     }
+    Ok(())
 }
 
-/// Read the webview's cookies (including HttpOnly) without crossing the IPC
-/// boundary. Must run on a blocking worker: `cookies_for_url` deadlocks on the
-/// main thread on Windows.
+/// Read the login webview's cookies (including HttpOnly) that a browser would
+/// send to any of `urls`, as cookie records. Must run on a blocking worker:
+/// the cookie APIs deadlock on the main thread on Windows.
 fn read_login_cookies(app: &AppHandle, urls: &[Url]) -> Result<Vec<CookieRecord>> {
     let window = app
         .get_webview_window(LOGIN_LABEL)
@@ -304,39 +380,57 @@ fn read_login_cookies(app: &AppHandle, urls: &[Url]) -> Result<Vec<CookieRecord>
     read_cookies_from_window(&window, urls)
 }
 
-/// Cookies of one webview for every URL, deduplicated by name+value.
+/// Cookies of one webview that a browser would send to any of `urls`.
+///
+/// This reads the webview's whole cookie store and domain-matches itself:
+/// `cookies_for_url` on macOS WKWebView only returns cookies whose domain
+/// string equals the URL host exactly, silently dropping parent-domain
+/// cookies such as the HUST Chaoxing identity set on `.hust.edu.cn` (and the
+/// per-engine `JSESSIONID`s the Zhihuishu exam hosts set). WKWebView also
+/// strips the leading dot from dot-domain cookies, so a cookie whose domain
+/// is a proper suffix of a requested host is treated as a domain cookie
+/// (a host-only cookie can never match a different subhost).
 fn read_cookies_from_window(
     window: &tauri::WebviewWindow,
     urls: &[Url],
 ) -> Result<Vec<CookieRecord>> {
+    let hosts = urls
+        .iter()
+        .filter_map(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
+        .collect::<HashSet<_>>();
+
     let mut records = Vec::new();
-    let mut seen = HashSet::new();
-    for url in urls {
-        let cookies = window
-            .cookies_for_url(url.clone())
-            .map_err(|error| anyhow!("{error}"))?;
-        for cookie in cookies {
-            let name = cookie.name().to_string();
-            let value = cookie.value().to_string();
-            // The same cookie is returned for every matching host URL.
-            if !seen.insert((name.clone(), value.clone())) {
-                continue;
-            }
-            records.push(CookieRecord {
-                domain: cookie.domain().unwrap_or_default().to_string(),
-                include_subdomains: cookie
-                    .domain()
-                    .is_some_and(|domain| domain.starts_with('.')),
-                path: cookie.path().unwrap_or("/").to_string(),
-                secure: cookie.secure().unwrap_or(false),
-                expires: cookie
-                    .expires_datetime()
-                    .map(|time| time.unix_timestamp())
-                    .unwrap_or(0),
-                name,
-                value,
-            });
+    for cookie in window.cookies().map_err(|error| anyhow!("{error}"))? {
+        let Some(raw_domain) = cookie.domain() else {
+            continue;
+        };
+        let domain = raw_domain.trim_start_matches('.').to_ascii_lowercase();
+        if domain.is_empty() {
+            continue;
         }
+        // RFC 6265 domain-match against any requested host.
+        let host_matches = hosts.iter().any(|host| {
+            *host == domain
+                || (host.len() > domain.len()
+                    && host.ends_with(&domain)
+                    && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+        });
+        if !host_matches {
+            continue;
+        }
+        records.push(CookieRecord {
+            domain: raw_domain.to_string(),
+            include_subdomains: raw_domain.starts_with('.')
+                || hosts.iter().any(|host| *host != domain),
+            path: cookie.path().unwrap_or("/").to_string(),
+            secure: cookie.secure().unwrap_or(false),
+            expires: cookie
+                .expires_datetime()
+                .map(|time| time.unix_timestamp())
+                .unwrap_or(0),
+            name: cookie.name().to_string(),
+            value: cookie.value().to_string(),
+        });
     }
     Ok(records)
 }
@@ -394,7 +488,17 @@ async fn finish_hust_login(
     let cookie_count = cookies.len();
     let jar = jar_from_records(cookies)?;
     let client = SmartCourseClient::with_cookie_jar(jar)?;
-    let (courses, final_url) = client.list_courses_with_url().await?;
+    // Fall back to browser-navigation-style headers: the platform's front
+    // gate treats background fetches and navigations differently.
+    let (courses, final_url) = match client.list_courses_with_url().await {
+        Ok(result) => result,
+        Err(error) => {
+            log::warn!(
+                "login check: plain fetch bounced ({error:#}); retrying with navigation headers"
+            );
+            client.list_courses_as_navigation().await?
+        }
+    };
 
     // The course-list endpoint redirects to the public landing page when there
     // is no session; staying on the API path means the request was authorized

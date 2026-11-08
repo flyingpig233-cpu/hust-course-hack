@@ -51,7 +51,7 @@ const COOKIE_HOSTS: [&str; 8] = [
 const PLAYER_TOKEN_COOKIE: &str = "token";
 
 /// Browser user agent used for all requests.
-const UL_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+pub const UL_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                              (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
 
 /// Referer the course portal sends to `courseapi` (measured 2026-11-08).

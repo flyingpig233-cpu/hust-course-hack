@@ -107,6 +107,9 @@ pub struct AppState {
     login_succeeded: AtomicBool,
     /// Platform of the login window that is currently open.
     login_platform: RwLock<Option<Platform>>,
+    /// The failed-check course-list navigation probe already ran for this
+    /// login window; do not navigate the window more than once.
+    login_probe_sent: AtomicBool,
     /// Temporary WebView2 profile used by the login window.
     login_dir: RwLock<Option<PathBuf>>,
     /// The exam cookie warm-up already ran in this login attempt (prevents
@@ -355,6 +358,7 @@ impl AppState {
         self.zhs_exam_warmup.store(false, Ordering::SeqCst);
         self.zhs_exam_sso_ready.store(false, Ordering::SeqCst);
         *self.write_login_platform() = Some(platform);
+        self.login_probe_sent.store(false, Ordering::SeqCst);
         *self.write_login_dir() = Some(data_dir);
     }
 
@@ -381,6 +385,12 @@ impl AppState {
     /// Returns `true` for the first successful validation only.
     pub fn mark_login_succeeded(&self) -> bool {
         !self.login_succeeded.swap(true, Ordering::SeqCst)
+    }
+
+    /// Returns `true` the first time the course-list navigation probe is
+    /// requested for this login window.
+    pub fn begin_login_probe(&self) -> bool {
+        !self.login_probe_sent.swap(true, Ordering::SeqCst)
     }
 
     pub fn finish_login(&self) {

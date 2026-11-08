@@ -4,8 +4,8 @@
 //! client sends the page-derived fields, the per-question answer fields and the
 //! expected query parameters, then treats `{"status":true}` as success.
 
+use hust_course_hack::cookie::ScopeAwareJar;
 use hust_course_hack::{QuestionAnswer, SmartCourseClient, WorkTarget};
-use reqwest::cookie::Jar;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -117,8 +117,9 @@ async fn posts_page_fields_and_answers() {
     });
 
     let base = format!("http://{address}/");
-    let client = SmartCourseClient::with_cookie_jar_and_base(Arc::new(Jar::default()), &base)
-        .expect("build client");
+    let client =
+        SmartCourseClient::with_cookie_jar_and_base(Arc::new(ScopeAwareJar::default()), &base)
+            .expect("build client");
     let target = WorkTarget {
         course_id: "17310000026063".to_string(),
         class_id: "17310000023403".to_string(),

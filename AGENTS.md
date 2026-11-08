@@ -70,6 +70,22 @@ Run from the repo root in PowerShell:
 - GUI authentication must go through the isolated login window
   (`src-tauri/src/login.rs`). Do not add cookies.txt or pasted-Cookie-header
   import to the GUI.
+- macOS login specifics (verified live on 2026-10-30): the HUST entry is the
+  portal root `https://smartcourse.hust.edu.cn/` — the platform's SSO chain
+  (portal → `/sso/login/3rd` → HUST CAS → back) sets the Chaoxing identity
+  cookies (`_uid`/`vc`/`vc2`/`vc3` on `.hust.edu.cn`) that the course-list API
+  requires, and the old `/passport` entry no longer yields a session the API
+  accepts. Cookie capture reads the webview's whole cookie store and
+  domain-matches itself: wry's `cookies_for_url` on macOS drops parent-domain
+  cookies by exact-string domain comparison, and WKWebView strips the leading
+  dot from dot-domain cookies, so a cookie whose domain is a proper suffix of
+  a requested host is treated as a domain cookie. Login checks retry with
+  fresh cookies, fall back to navigation-style headers for the HUST course
+  list, and finally navigate the login webview to the course-list URL once.
+- `ScopeAwareJar` (`src/cookie.rs`) is a `reqwest` cookie store with browser
+  identity semantics (name + domain + host-only flag + path): reqwest's
+  built-in Jar merges same-name cookies of different scopes, which breaks the
+  platforms' portal/sub-app cookie pairs (`JSESSIONID`, `route`).
 - Cookie values must never cross the IPC boundary. The frontend only sees
   `SessionInfo { cookieSource, cookieCount }`; do not add commands that return
   cookie contents.
