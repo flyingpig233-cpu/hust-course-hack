@@ -46,6 +46,22 @@ pub use watch::{plan_videos, run_video_watch};
 /// Alias kept for the short name used in the design document.
 pub type ZhsStage = ZhsProgressStage;
 
+/// Whether an error is the platform's anti-cheat / slider-verification
+/// prompt (code `-12`). A headless client cannot display the slider, so the
+/// caller must stop the batch and ask the user to clear the flag in a real
+/// browser context before retrying.
+pub(crate) fn needs_human_verification(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<ZhsError>().is_some_and(|error| {
+            error.code == -12 || error.message.contains("滑块") || error.message.contains("验证")
+        })
+    })
+}
+
+/// User-facing hint appended when a report fails with the slider prompt.
+pub(crate) const VERIFICATION_HINT: &str = "平台要求滑块/人工验证，应用无法弹出滑块：请在浏览器或\
+     应用内的知到登录窗口打开该课程学习页完成一次验证，然后重新连接知到并重试剩余任务";
+
 /// RSA public key (SPKI, base64) used by the `c/has` module-key handshake.
 ///
 /// Recovered from the live site and verified against a captured `rt.sl` blob:

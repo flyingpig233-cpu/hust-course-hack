@@ -19,7 +19,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use super::{
-    XOR_KEY_VIDEO, ZhsClient, crypto,
+    VERIFICATION_HINT, XOR_KEY_VIDEO, ZhsClient, crypto,
     models::{
         ZhsCourse, ZhsCourseDetail, ZhsProgress, ZhsProgressStage, ZhsVideoTarget, ZhsWatchOptions,
         ZhsWatchOutcome, ZhsWatchState,
@@ -290,14 +290,26 @@ pub async fn run_video_watch(
                     target.label
                 );
                 consecutive_failures += 1;
+                let message = if super::needs_human_verification(&error) {
+                    format!("上报失败：{VERIFICATION_HINT}")
+                } else {
+                    format!("上报失败：{error}")
+                };
                 outcomes.push(outcome(
                     target.label.as_str(),
                     ZhsWatchState::Failed,
                     note.watch_state,
-                    &format!("上报失败：{error}"),
+                    &message,
                 ));
                 if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
                     mark_circuit_broken(&mut outcomes, "连续失败过多，已中止整批");
+                    break;
+                }
+                // The slider prompt never clears on its own while the batch
+                // keeps reporting; stop immediately instead of burning the
+                // remaining targets.
+                if super::needs_human_verification(&error) {
+                    mark_circuit_broken(&mut outcomes, "平台滑块验证，已中止整批");
                     break;
                 }
                 continue;

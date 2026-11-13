@@ -14,7 +14,7 @@ use anyhow::{Result, bail};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::{
-    XOR_KEY_MEET, ZhsClient, crypto,
+    VERIFICATION_HINT, XOR_KEY_MEET, ZhsClient, crypto,
     models::{ZhsMeet, ZhsMeetOutcome, ZhsMeetVideo, ZhsProgress, ZhsProgressStage, ZhsWatchState},
 };
 
@@ -435,6 +435,13 @@ pub async fn run_meet_watch(
                 log::warn!("meet minute {minute} report failed: {error:#}");
                 failed += 1;
                 consecutive_failures += 1;
+                if super::needs_human_verification(&error) {
+                    // The slider prompt never clears on its own while the
+                    // batch keeps reporting; stop immediately.
+                    circuit_broken = true;
+                    circuit_message = format!("上报失败：{VERIFICATION_HINT}");
+                    break;
+                }
                 if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
                     circuit_broken = true;
                     circuit_message = "连续上报失败过多，已中止".to_string();
