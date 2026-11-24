@@ -3,6 +3,7 @@
 mod commands;
 mod events;
 mod login;
+mod session;
 mod state;
 mod ulearning;
 mod zhihuishu;
@@ -18,12 +19,17 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .setup(|_app| {
+        .setup(|app| {
             login::cleanup_stale_login_dirs();
+            // Re-establish a remembered login while the UI starts up.
+            tauri::async_runtime::spawn(session::restore(app.handle().clone()));
+            #[cfg(debug_assertions)]
+            login::debug_open_login_from_env(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::open_login_window,
+            commands::restore_status,
             commands::session_info,
             commands::disconnect,
             commands::list_courses,

@@ -9,6 +9,7 @@ pub mod client;
 pub mod cookie;
 pub mod documents;
 pub mod models;
+pub mod netcheck;
 pub mod parse;
 pub mod playback;
 pub mod submit;
@@ -28,6 +29,7 @@ pub use models::{
     Card, Chapter, CourseDetail, CourseStats, CourseSummary, FetchOptions, PlaybackEnv, Question,
     QuestionOption, TaskKind, TaskPoint, VideoInfo,
 };
+pub use netcheck::{SystemProxy, can_connect, login_network_problem, system_proxy};
 pub use playback::{
     ReportReply, WatchOptions, WatchSummary, WatchTarget, collect_targets, video_enc, watch_target,
 };

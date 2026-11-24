@@ -14,6 +14,7 @@ import type {
   Platform,
   QuizRequest,
   QuizSummary,
+  RestoreStatus,
   SessionInfo,
   UlCheck,
   UlCourse,
@@ -49,6 +50,7 @@ const tauriApi = {
   openLoginWindow: (platform: Platform) =>
     invoke<void>("open_login_window", { platform }),
   sessionInfo: () => invoke<SessionInfo | null>("session_info"),
+  restoreStatus: () => invoke<RestoreStatus>("restore_status"),
   disconnect: () => invoke<void>("disconnect"),
   listCourses: () => invoke<CourseSummary[]>("list_courses"),
   fetchCourse: (courseId: string, options: CrawlOptions) =>
@@ -203,6 +205,16 @@ export async function onLoginClosed(
 ): Promise<() => void> {
   if (!isTauri) return demoOn("login-closed", handler);
   return listen("login-closed", () => handler());
+}
+
+/** The login remembered from an earlier run could not be restored on boot. */
+export async function onSessionRestoreFailed(
+  handler: (message: string) => void,
+): Promise<() => void> {
+  if (!isTauri) return demoOn<string>("session-restore-failed", handler);
+  return listen<string>("session-restore-failed", (event) =>
+    handler(event.payload),
+  );
 }
 
 /** The AI-analysis harvest window persisted texts into the answer bank. */

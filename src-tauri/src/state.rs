@@ -119,9 +119,38 @@ pub struct AppState {
     /// (real homework names/actions, stable URL). Exam/redo windows are only
     /// opened when this is true.
     zhs_exam_sso_ready: AtomicBool,
+    /// The startup restore of a remembered login has ended, whether or not it
+    /// found a session. Until then the UI waits instead of showing the login.
+    restore_finished: AtomicBool,
+    /// Why the startup restore found no session, for a UI that asks after it
+    /// ended (its failure event may have been sent before the UI listened).
+    restore_failure: RwLock<Option<String>>,
 }
 
 impl AppState {
+    /// Whether the startup restore of a remembered login has ended.
+    pub fn restore_finished(&self) -> bool {
+        self.restore_finished.load(Ordering::SeqCst)
+    }
+
+    pub fn finish_restore(&self) {
+        self.restore_finished.store(true, Ordering::SeqCst);
+    }
+
+    pub fn set_restore_failure(&self, message: &str) {
+        *self
+            .restore_failure
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message.to_string());
+    }
+
+    pub fn restore_failure(&self) -> Option<String> {
+        self.restore_failure
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn set_session(&self, session: Session) {
         *self.write_session() = Some(session);
     }

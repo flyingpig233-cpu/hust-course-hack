@@ -16,6 +16,7 @@ import type {
   Question,
   QuizRequest,
   QuizSummary,
+  RestoreStatus,
   SessionInfo,
   TaskPoint,
   UlChapter,
@@ -1179,6 +1180,11 @@ export const mockApi = {
   async sessionInfo(): Promise<SessionInfo | null> {
     await sleep(120);
     return session;
+  },
+
+  // The demo backend keeps nothing between page reloads.
+  async restoreStatus(): Promise<RestoreStatus> {
+    return { restoring: false, failure: null };
   },
 
   async openLoginWindow(platform: Platform): Promise<void> {

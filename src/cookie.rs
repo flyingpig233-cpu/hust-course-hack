@@ -17,7 +17,7 @@ use url::Url;
 
 const BASE_URL: &str = "https://smartcourse.hust.edu.cn/";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CookieRecord {
     pub domain: String,
     pub include_subdomains: bool,

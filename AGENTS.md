@@ -14,7 +14,9 @@ Rust desktop app with a Tauri 2 GUI. Purpose: convenience operations for a targe
 
 - The product is the Tauri 2 desktop GUI (`src-tauri/`, `ui/`) backed by the independent Rust core (`src/`).
 - The core supports SmartCourse, Zhihuishu, and Ulearning. Tests use fixtures and local mock servers.
-- The GUI uses isolated official login windows, keeps session cookies in memory, emits progress events, and permits one job at a time. Risky operations default to dry-run.
+- The GUI uses isolated official login windows, remembers the last verified
+  login for the next start (`src-tauri/src/session.rs`), emits progress events,
+  and permits one job at a time. Risky operations default to dry-run.
 - `ui/src/mock.ts` provides demo data for development outside Tauri.
 - CI checks the core, desktop UI, and Windows GUI. Releases publish NSIS and MSI installers.
 
@@ -28,6 +30,11 @@ Run from the repo root in PowerShell:
 - `cargo test -p hust-course-hack`
 - `cargo fmt --all --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
+- Debug builds only: `HCH_DEBUG_LOGIN=hust` (or `zhihuishu`, `ulearning`,
+  `unreachable`) before `npm run tauri dev` opens a login window at startup
+  and logs `[debug] main window: … | login window: …` lines describing what
+  the windows contain. Use it to exercise the login flow without clicking; an
+  occluded window is not painted, so read the log instead of a screenshot.
 
 ## Conventions
 
@@ -89,6 +96,33 @@ Run from the repo root in PowerShell:
 - Cookie values must never cross the IPC boundary. The frontend only sees
   `SessionInfo { cookieSource, cookieCount }`; do not add commands that return
   cookie contents.
+- The login webview follows the *system* proxy while the core HTTP clients
+  connect directly, so a proxy that is configured but not running leaves every
+  command working and the login page blank (seen live on 2026-11-24: the proxy
+  client started after the app; WebKit failed with -1004 and reported no
+  page-load event). `commands::open_login_window` runs
+  `netcheck::login_network_problem` first and refuses to open the window with
+  an explanation. `login.rs` additionally shows a banner with a retry button
+  when the window gets no committed page within 12 s: wry reports `Started`
+  only when a page commits on macOS/Linux. WebView2 reports `Finished` for
+  failed navigations and draws its own error page, so there the banner only
+  covers loads that never complete.
+- Remembered login (`src-tauri/src/session.rs`): after the login window
+  verifies a session, its cookie records are written to
+  `remembered-session.json` in the app data directory (owner-only, replaced
+  atomically). On start `session::restore` re-checks them through
+  `login::session_from_cookies`, the same code the login window uses.
+  Accepted → `session-changed`; refused by a reachable platform → file deleted
+  and "上次保存的登录已失效"; platform unreachable → file kept for a later
+  start. `disconnect` always deletes the file. The UI asks `restore_status` at
+  boot instead of relying on `session-restore-failed` alone, because a fast
+  restore ends before the UI listens. The file is permission-protected, not
+  encrypted: Keychain sealing was left out because an ad-hoc signed build is a
+  new keychain client after every rebuild.
+- A new Tauri command needs three edits: `generate_handler!` in `lib.rs`, the
+  `AppManifest::commands` list in `src-tauri/build.rs`, and
+  `allow-<command>` in `src-tauri/capabilities/default.json`. Without all
+  three the IPC call fails with "not allowed. Command not found".
 - `Webview::cookies_for_url` / `cookies` deadlock when called from a synchronous
   command or event handler on Windows. Read them from a blocking worker thread
   (the login path uses `spawn_blocking`).

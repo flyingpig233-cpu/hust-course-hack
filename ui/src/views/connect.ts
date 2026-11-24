@@ -5,7 +5,13 @@ import { platformMeta } from "../platforms";
 import type { CourseSummary, Platform, SessionInfo } from "../types";
 import { bindPlatformSwitch, platformSwitchHtml } from "./platform-select";
 
-export type LoginStatus = "idle" | "opening" | "waiting" | "failed";
+export type LoginStatus =
+  | "idle"
+  | "opening"
+  | "waiting"
+  /** A login remembered from an earlier run is being restored on boot. */
+  | "restoring"
+  | "failed";
 
 export interface ConnectHandlers {
   platform: Platform;
@@ -23,15 +29,20 @@ function renderDesktopConnect(main: HTMLElement, handlers: ConnectHandlers): voi
   main.onclick = null;
   main.onchange = null;
   const meta = platformMeta(handlers.platform);
-  const busy = handlers.status === "opening" || handlers.status === "waiting";
+  const busy =
+    handlers.status === "opening" ||
+    handlers.status === "waiting" ||
+    handlers.status === "restoring";
   const buttonLabel =
     handlers.status === "opening"
       ? meta.openingLabel
       : handlers.status === "waiting"
         ? "等待登录…"
-        : handlers.status === "failed"
-          ? meta.retryButton
-          : meta.loginButton;
+        : handlers.status === "restoring"
+          ? "正在恢复登录…"
+          : handlers.status === "failed"
+            ? meta.retryButton
+            : meta.loginButton;
 
   main.innerHTML = `
     <section class="connect-view">

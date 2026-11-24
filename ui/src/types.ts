@@ -135,6 +135,14 @@ export interface SessionInfo {
   cookieCount: number;
 }
 
+/** State of the login remembered from an earlier run. Mirrors `RestoreStatus` in `src-tauri/src/session.rs`. */
+export interface RestoreStatus {
+  /** The remembered login is still being checked. */
+  restoring: boolean;
+  /** Why there is no session, when the check already ended without one. */
+  failure: string | null;
+}
+
 export interface CrawlOptions {
   includeQuestions?: boolean;
   includeVideoInfo?: boolean;
