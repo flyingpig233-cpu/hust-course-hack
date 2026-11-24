@@ -25,6 +25,8 @@ pub fn run() {
             tauri::async_runtime::spawn(session::restore(app.handle().clone()));
             #[cfg(debug_assertions)]
             login::debug_open_login_from_env(app.handle());
+            #[cfg(debug_assertions)]
+            zhs_exam::debug_open_exam_from_env(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

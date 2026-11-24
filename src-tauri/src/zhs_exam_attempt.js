@@ -28,7 +28,6 @@
     planned: false,
     questions: [],
     plan: null,
-    captchaTried: false,
   };
   window.__ZHS_ATTEMPT__ = A;
 
@@ -118,7 +117,7 @@
       '<button id="__zhs_a_stop" style="all:unset;cursor:pointer;padding:6px 12px;border-radius:8px;background:#374151;color:#fff">停止</button>' +
       '</div>' +
       '<div id="__zhs_a_log" style="opacity:.75;font-size:12px;max-height:180px;overflow:auto"></div>' +
-      '<div style="opacity:.6;margin-top:8px">若出现滑块/安全验证（网易易盾），请先在窗口内手动完成；通过后自动继续。严格模式只在计划完整时提交；容错试做会把未解析题任选首项先提交本次，之后可再用「网页重做」提交。</div>';
+      '<div style="opacity:.6;margin-top:8px">若平台弹出滑块/安全验证，请先在窗口内手动完成；通过后自动继续。严格模式只在计划完整时提交；容错试做会把未解析题任选首项先提交本次，之后可再用「网页重做」提交。</div>';
     document.documentElement.appendChild(overlay);
     statusNode = overlay.querySelector('#__zhs_a_status');
     logNode = overlay.querySelector('#__zhs_a_log');
@@ -441,45 +440,99 @@
 
   // ---- captcha -----------------------------------------------------------
 
-  /** 网易易盾 click-character captcha detection (no coordinate clicking). */
-  function captchaVisible() {
-    if (document.querySelector('.yidun_bg-img, .yidun_popup, [class*="yidun" i]')) {
-      return true;
+  /**
+   * Captcha widgets the platform serves (NetEase 易盾 and Tencent 防水墙).
+   * Both SDKs keep their markup in the page while hidden, so only a widget
+   * that is actually rendered counts. Never decide this from page text: the
+   * paper's own instructions mention verification too.
+   */
+  var CAPTCHA_SELECTORS = [
+    '.yidun_popup',
+    '.yidun_modal',
+    '.yidun--popup',
+    'iframe[src*="captcha.gtimg.com"]',
+    '[id^="tcaptcha_popup"]',
+    '[class*="tcaptcha-popup"]',
+    '[class*="tcaptcha_popup"]',
+  ];
+
+  function rendered(el) {
+    for (
+      var node = el;
+      node && node.nodeType === 1;
+      node = node.parentElement
+    ) {
+      var style = window.getComputedStyle(node);
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.opacity === '0'
+      ) {
+        return false;
+      }
     }
-    var text = clean(document.body ? document.body.innerText : '');
-    return /请完成安全验证|请点击.*验证|安全验证/.test(text);
+    var rect = el.getBoundingClientRect();
+    var onScreen =
+      rect.width >= 60 &&
+      rect.height >= 60 &&
+      rect.right > 0 &&
+      rect.bottom > 0 &&
+      rect.left < window.innerWidth &&
+      rect.top < window.innerHeight;
+    if (!onScreen) return false;
+    // A captcha is a modal: nothing may cover its middle. A widget that is
+    // merely preloaded behind the page does not count.
+    var top = document.elementFromPoint(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2,
+    );
+    return top === el || (!!top && el.contains(top));
+  }
+
+  function captchaVisible() {
+    for (var i = 0; i < CAPTCHA_SELECTORS.length; i += 1) {
+      var nodes = document.querySelectorAll(CAPTCHA_SELECTORS[i]);
+      for (var j = 0; j < nodes.length; j += 1) {
+        if (rendered(nodes[j])) return true;
+      }
+    }
+    return false;
   }
 
   /**
-   * Ask the backend stub to solve the captcha. It currently returns
-   * `unsupported`, so the user completes it once manually; the polling loop
-   * continues automatically afterwards. We never click random coordinates.
+   * Pause while a captcha widget is on screen. The app has no solver for it
+   * (the backend hook is a stub), so the user completes it by hand and the
+   * flow continues once the widget is gone. We never click random coordinates.
    */
-  async function handleCaptchaIfPresent() {
-    if (!captchaVisible()) {
-      A.captchaTried = false;
-      return false;
-    }
-    if (A.captchaTried) return true;
-    A.captchaTried = true;
-    setStatus('检测到安全验证，正在自动处理…');
-    log('检测到安全验证（网易易盾），尝试自动处理');
+  async function waitForCaptcha(resume) {
+    if (!captchaVisible()) return;
+    setStatus(
+      '平台要求安全验证（滑块）：请在窗口内完成；通过后会自动继续' +
+        resume +
+        '。',
+    );
+    log('检测到安全验证（滑块），等待在窗口内手动完成');
     try {
       await invoke('zhs_exam_solve_captcha', {
         windowLabel: CTX.windowLabel || '',
         pngBase64: '',
       });
-      log('验证码求解器返回成功');
+      log('验证码已自动处理');
     } catch (error) {
-      log(
-        '自动处理验证码不可用：' +
-          (error && error.message ? error.message : String(error)),
-      );
-      setStatus(
-        '检测到安全验证：自动处理暂不可用，请在窗口内手动完成一次验证；通过后会自动继续读取试卷。',
-      );
+      log('应用无法自动完成验证码，等待手动完成');
     }
-    return true;
+    var deadline = Date.now() + 15 * 60 * 1000;
+    while (captchaVisible() && Date.now() < deadline) {
+      if (A.stopped) return;
+      await sleep(1500);
+    }
+    if (A.stopped) return;
+    if (captchaVisible()) {
+      log('等待安全验证超时');
+      return;
+    }
+    log('安全验证已通过，继续');
+    await sleep(1500);
   }
 
   // ---- plan --------------------------------------------------------------
@@ -488,26 +541,27 @@
     if (A.planned || A.running) return;
     ensureOverlay();
     hideLoadingPanel();
-    setStatus(
-      profileLabel() + '。等待试卷加载（若出现滑块验证请先手动完成）…',
-    );
+    setStatus(profileLabel() + '。等待试卷加载…');
     log(profileLabel());
     var deadline = Date.now() + 180000;
     var questions = [];
     while (Date.now() < deadline) {
       if (A.stopped) return;
       if (captchaVisible()) {
-        await handleCaptchaIfPresent();
-        await sleep(1500);
+        // A captcha gates the paper: wait for the user, then start the 180 s
+        // wait for the questions over.
+        await waitForCaptcha('读取试卷');
+        deadline = Date.now() + 180000;
         continue;
       }
-      A.captchaTried = false;
       questions = readQuestions();
       if (questions.length > 0) break;
       await sleep(2000);
     }
     if (questions.length === 0) {
-      setStatus('未能读取到题目：请确认已通过滑块验证并进入试卷页，然后刷新本窗口。');
+      setStatus(
+        '未能读取到题目：请确认窗口里已经能看到题目（试卷页），然后刷新本窗口。',
+      );
       showCrashPanel('页面已加载，但 180 秒内没有读到任何题目（可能是 SPA 崩溃、会话失效或页面结构变化）。');
       return;
     }
@@ -634,6 +688,9 @@
     setStatus(tolerant ? '开始容错试做：未解析题将任选首项…' : '开始自动作答…');
 
     for (var i = 0; i < A.questions.length; i += 1) {
+      // Saving an answer (or opening the paper) can raise the platform's
+      // captcha; let the user clear it before touching the next question.
+      await waitForCaptcha('作答');
       if (A.stopped) {
         setStatus('已停止：未提交。请手动检查并决定是否继续。');
         A.running = false;
@@ -749,6 +806,9 @@
       return;
     }
 
+    // Submitting is the likeliest moment for the platform's captcha: wait it
+    // out wherever it shows up.
+    await waitForCaptcha('提交作业');
     setStatus('全部题目已作答，正在点击「提交作业」…');
     await sleep(rand(800, 1500));
     var submit = findSubmitButton();
@@ -760,14 +820,22 @@
     }
     clickNode(submit);
     await sleep(1200);
+    await waitForCaptcha('提交作业');
     var confirm = findConfirmButton();
     if (confirm) {
       log('确认提交对话框已出现，点击确认。');
       clickNode(confirm);
+      await sleep(1200);
+      await waitForCaptcha('提交作业');
     }
     setStatus('已提交，正在读取成绩与写入答案库…');
+    // The score shows a moment after the submit lands; keep looking for it.
     await sleep(2500);
     var score = readScoreFromPage();
+    for (var waited = 0; waited < 30000 && score === null; waited += 1500) {
+      await sleep(1500);
+      score = readScoreFromPage();
+    }
     try {
       var result = await invoke('zhs_exam_webview_submitted', {
         recruitId: CTX.recruitId,
@@ -865,10 +933,7 @@
       return;
     }
     hideLoadingPanel();
-    setStatus(
-      profileLabel() +
-        '。已进入试卷页，若出现滑块验证请手动完成；完成后会自动读取题目。',
-    );
+    setStatus(profileLabel() + '。已进入试卷页，正在读取题目…');
     setTimeout(function () {
       void loadPlan();
     }, 3000);

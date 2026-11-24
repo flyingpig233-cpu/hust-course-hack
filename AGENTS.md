@@ -35,6 +35,9 @@ Run from the repo root in PowerShell:
   and logs `[debug] main window: … | login window: …` lines describing what
   the windows contain. Use it to exercise the login flow without clicking; an
   occluded window is not painted, so read the log instead of a screenshot.
+- Debug builds only: `HCH_DEBUG_EXAM=<recruitId>,<courseId>,<examId>` before
+  `npm run tauri dev` opens that homework's attempt window once a Zhihuishu
+  session is available and stops at the answer plan (nothing is clicked).
 
 ## Conventions
 
@@ -123,6 +126,17 @@ Run from the repo root in PowerShell:
   `AppManifest::commands` list in `src-tauri/build.rs`, and
   `allow-<command>` in `src-tauri/capabilities/default.json`. Without all
   three the IPC call fails with "not allowed. Command not found".
+- Zhihuishu exam window on macOS: WKWebView ignores the window's data
+  directory, so `open_exam_window` seeds the app's shared cookie store with the
+  session cookies first (`seed_exam_window_cookies`, `WebviewWindow::set_cookie`)
+  and the exam SSO completes without the manual in-window login. In
+  `zhs_exam_attempt.js` a captcha only counts when a widget is rendered and is
+  the topmost element (`captchaVisible`). Never detect it from page text: the
+  paper's own instructions match `请点击.*验证`, which parked the script in
+  "complete the captcha" while the paper was already showing (seen live on
+  2026-11-24). The platform serves Tencent 防水墙 sliders as well as NetEase
+  ones, and `zhs_exam_solve_captcha` is a stub, so a real captcha is completed
+  by hand and the flow resumes where it paused (`waitForCaptcha`).
 - `Webview::cookies_for_url` / `cookies` deadlock when called from a synchronous
   command or event handler on Windows. Read them from a blocking worker thread
   (the login path uses `spawn_blocking`).

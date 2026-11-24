@@ -34,6 +34,8 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+#[cfg(target_os = "macos")]
+use tauri::webview::cookie::{Cookie, time::OffsetDateTime};
 use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     webview::PageLoadEvent,
@@ -1100,7 +1102,8 @@ pub async fn zhs_exam_redo_result(
     }
     Ok(())
 }
-/// Stub hook for the 网易易盾 click-character captcha solver.
+/// Stub hook for a captcha solver (the platform serves NetEase and Tencent
+/// widgets).
 ///
 /// The attempt script detects the captcha, calls this command and falls back to
 /// asking the user to complete it manually in the window; it never clicks random
@@ -1119,10 +1122,7 @@ pub async fn zhs_exam_solve_captcha(
             png_base64.len()
         ),
     );
-    Err(
-        "未接入网易易盾点击验证码求解器；请在窗口内手动完成一次验证，通过后会自动继续。"
-            .to_string(),
-    )
+    Err("应用无法自动完成这个验证：请在窗口内手动完成（拖动滑块），通过后会自动继续。".to_string())
 }
 /// Open the persistent-profile exam window at the exam list so the user can
 /// pre-authorize the exam system once. The same profile is reused by every
@@ -1879,6 +1879,110 @@ async fn exam_sleep(ms: u64) {
     .await;
 }
 
+/// Put the session's Zhihuishu cookies into the exam window's cookie store
+/// before it navigates.
+///
+/// The window's data directory only isolates and keeps a profile on Windows.
+/// macOS WKWebView ignores it, so the exam window shares the app's default
+/// store — which the login window clears when it closes — and would show the
+/// platform's login page on every open. Seeding the store lets the exam SSO
+/// complete by itself.
+#[cfg(target_os = "macos")]
+async fn seed_exam_window_cookies(app: &AppHandle, window: tauri::WebviewWindow) {
+    let records = app.state::<AppState>().zhs_cookie_records();
+    if records.is_empty() {
+        return;
+    }
+    let total = records.len();
+    let seeded = tauri::async_runtime::spawn_blocking(move || {
+        let now = OffsetDateTime::now_utc();
+        let mut seeded = 0usize;
+        for record in &records {
+            let expiry = if record.expires != 0 {
+                OffsetDateTime::from_unix_timestamp(record.expires)
+            } else {
+                Ok(now)
+            };
+            if expiry.is_ok_and(|expiry| expiry <= now) {
+                continue;
+            }
+            // wry needs a domain on every cookie; the leading dot is what keeps
+            // a parent-domain cookie valid for the exam hosts.
+            let domain = record.domain.trim_start_matches('.');
+            let domain = if record.include_subdomains {
+                format!(".{domain}")
+            } else {
+                domain.to_string()
+            };
+            let mut cookie = Cookie::build((record.name.as_str(), record.value.as_str()))
+                .domain(domain)
+                .path(record.path.as_str());
+            if record.secure {
+                cookie = cookie.secure(true);
+            }
+            if let Ok(expiry) = expiry
+                && record.expires != 0
+            {
+                cookie = cookie.expires(expiry);
+            }
+            if window.set_cookie(cookie.build()).is_ok() {
+                seeded += 1;
+            }
+        }
+        seeded
+    })
+    .await
+    .unwrap_or(0);
+    exam_log(
+        app,
+        format!(
+            "exam window: seeded {seeded}/{total} session cookies into the shared webview store"
+        ),
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn seed_exam_window_cookies(_app: &AppHandle, _window: tauri::WebviewWindow) {}
+
+/// Debug builds only: open the attempt window at startup so the webview flow
+/// can be exercised without clicking through the UI. `HCH_DEBUG_EXAM` is
+/// `<recruitId>,<courseId>,<examId>`; the window waits for a session first,
+/// so a remembered login can be restored.
+#[cfg(debug_assertions)]
+pub(crate) fn debug_open_exam_from_env(app: &AppHandle) {
+    let Ok(value) = std::env::var("HCH_DEBUG_EXAM") else {
+        return;
+    };
+    let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+    let [recruit, course, exam] = parts.as_slice() else {
+        return;
+    };
+    let (Ok(recruit_id), Ok(course_id)) = (recruit.parse::<u64>(), course.parse::<u64>()) else {
+        return;
+    };
+    let exam_id = (*exam).to_string();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..40 {
+            if app.state::<AppState>().zhs_client().is_some() {
+                break;
+            }
+            exam_sleep(500).await;
+        }
+        let state = app.state::<AppState>();
+        let opened = async {
+            let client = exam_client(&state)?;
+            ensure_not_final(&client, recruit_id, course_id, &exam_id).await?;
+            let homework = find_homework(&client, recruit_id, course_id, &exam_id).await?;
+            open_attempt_window(&app, recruit_id, course_id, &homework)
+        }
+        .await;
+        if let Err(error) = opened {
+            exam_log(&app, format!("[debug] exam window not opened: {error}"));
+        }
+    });
+}
+
 /// Open the shared isolated WebView2 window: about:blank first, cookies injected
 /// into its own profile, then the exam page. Any failure is rendered in the
 /// window (plus `%APPDATA%\hust-course-hack\logs\zhs-exam.log`).
@@ -2157,6 +2261,7 @@ fn open_exam_window(
         let Some(window) = app_nav_task.get_webview_window(EXAM_WINDOW_LABEL) else {
             return;
         };
+        seed_exam_window_cookies(&app_nav_task, window.clone()).await;
         match window.navigate(nav_url.clone()) {
             Ok(()) => exam_log(
                 &app_nav_task,

@@ -190,6 +190,15 @@ impl AppState {
         }
     }
 
+    /// Cookies of the Zhihuishu session, for seeding a webview's cookie store
+    /// on platforms where the window's own profile is not honoured.
+    pub fn zhs_cookie_records(&self) -> Vec<CookieRecord> {
+        match self.read_session().as_ref().map(|session| &session.client) {
+            Some(SessionClient::Zhihuishu(zhs)) => zhs.cookies.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Claim the one-time exam cookie warm-up of the current login attempt.
     ///
     /// Returns `false` when it already ran (so a repeated page load cannot

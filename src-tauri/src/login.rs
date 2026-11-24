@@ -181,6 +181,11 @@ return location.href+' | '+document.title+' | text='+((b&&b.innerText)||'').leng
 +' | '+document.visibilityState
 +' | banner='+(document.getElementById('__hch_login_banner')?'yes':'no');})()"#;
 
+#[cfg(debug_assertions)]
+const EXAM_STATE_SCRIPT: &str = r#"(function(){function t(sel){var el=document.querySelector(sel);return el?el.innerText.trim():'';}
+var lines=t('#__zhs_a_log').split('\n').filter(Boolean);
+return location.host+' | status='+t('#__zhs_a_status').replace(/\s+/g,' ').slice(0,260)+' | log='+lines.slice(-3).join(' / ').slice(0,300);})()"#;
+
 /// Debug builds only: log what the login window's page and the main window's
 /// login card contain, so a scripted run can verify them without reading
 /// pixels off the screen (an occluded window is not painted).
@@ -196,9 +201,14 @@ fn report_window_states(app: &AppHandle) {
                     .unwrap_or_else(|| absent.to_string())
             };
             log::info!(
-                "[debug] main window: {} | login window: {}",
+                "[debug] main window: {} | login window: {} | exam window: {}",
                 report("main", MAIN_CARD_SCRIPT, "(closed)"),
                 report(LOGIN_LABEL, LOGIN_PAGE_SCRIPT, "(none)"),
+                report(
+                    crate::zhs_exam::EXAM_WINDOW_LABEL,
+                    EXAM_STATE_SCRIPT,
+                    "(none)"
+                ),
             );
         }
     });
