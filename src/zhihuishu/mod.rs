@@ -16,6 +16,7 @@
 //!
 //! Nothing in this module logs cookies, full `secretStr` values or signed URLs.
 
+pub mod ai_answer;
 pub mod api;
 pub mod crypto;
 pub mod exam;
@@ -23,6 +24,7 @@ pub mod meet;
 pub mod models;
 pub mod watch;
 
+pub use ai_answer::{AiAnswer, AiAnswerConfig, answer_question, match_reply};
 pub use api::{ZhsClient, ZhsEndpoints, ZhsError, parse_course_reference};
 pub use crypto::{
     ModuleKey, ModuleKeyCache, crypto_self_check, decrypt_module_key_blob, decrypt_secret,

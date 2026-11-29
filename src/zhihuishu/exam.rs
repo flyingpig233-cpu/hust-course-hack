@@ -673,7 +673,7 @@ fn needs_human_verification(error: &anyhow::Error) -> bool {
 }
 
 /// Strip HTML tags (`<p>`, `<br/>`, `<span style=…>`) from exam stems/options.
-fn strip_html_tags(text: &str) -> String {
+pub(super) fn strip_html_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_tag = false;
     for ch in text.chars() {
