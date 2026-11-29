@@ -335,7 +335,7 @@ fn dead_proxy_message(server: &ProxyServer) -> String {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let settings = "系统网络设置";
     format!(
-        "系统代理 {address} 当前无法连接，登录页面加载不出来。请先启动你的代理/VPN 软件，\
+        "系统代理 {address} 当前无法连接，平台页面加载不出来。请先启动你的代理/VPN 软件，\
          或在{settings}里关闭代理，然后再试。"
     )
 }

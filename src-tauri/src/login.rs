@@ -184,7 +184,8 @@ return location.href+' | '+document.title+' | text='+((b&&b.innerText)||'').leng
 #[cfg(debug_assertions)]
 const EXAM_STATE_SCRIPT: &str = r#"(function(){function t(sel){var el=document.querySelector(sel);return el?el.innerText.trim():'';}
 var lines=t('#__zhs_a_log').split('\n').filter(Boolean);
-return location.host+' | status='+t('#__zhs_a_status').replace(/\s+/g,' ').slice(0,260)+' | log='+lines.slice(-3).join(' / ').slice(0,300);})()"#;
+var attempt=window.__ZHS_ATTEMPT__;
+return location.host+' | status='+t('#__zhs_a_status').replace(/\s+/g,' ').slice(0,200)+' | log='+lines.slice(-2).join(' / ').slice(0,160)+(attempt&&attempt.inspect?' | inspect='+attempt.inspect():'');})()"#;
 
 /// Debug builds only: log what the login window's page and the main window's
 /// login card contain, so a scripted run can verify them without reading
@@ -653,7 +654,7 @@ fn read_login_cookies(app: &AppHandle, urls: &[Url]) -> Result<Vec<CookieRecord>
 /// strips the leading dot from dot-domain cookies, so a cookie whose domain
 /// is a proper suffix of a requested host is treated as a domain cookie
 /// (a host-only cookie can never match a different subhost).
-fn read_cookies_from_window(
+pub(crate) fn read_cookies_from_window(
     window: &tauri::WebviewWindow,
     urls: &[Url],
 ) -> Result<Vec<CookieRecord>> {

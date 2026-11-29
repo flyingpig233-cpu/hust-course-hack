@@ -31,7 +31,6 @@ type View = "list" | "paper" | "import" | "bank";
  * 网页作答/网页重做.
  */
 const MAINTAINER_MODE = /^#\/?dev$/.test(window.location.hash);
-
 /**
  * Platform state codes observed on the real account (2026-11):
  * 1 = 未提交 (pending list), 4 = 已提交 (submitted list). 2/3 are best-effort
@@ -134,6 +133,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
         <div class="exam-toolbar-actions">
           <button class="btn btn-sm btn-ghost" data-action="exam-login">${icon("shield", 13)} 登录考试系统</button>
           <button class="btn btn-sm btn-ghost" data-action="bank">${icon("document", 13)} 题库统计</button>
+
           <button class="btn btn-sm btn-ghost" data-action="refresh">${icon("refresh", 13)} 刷新</button>
         </div>
       </div>
@@ -154,6 +154,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
   const bankButton = content.querySelector<HTMLButtonElement>(
     "[data-action='bank']",
   );
+
   const refreshButton = content.querySelector<HTMLButtonElement>(
     "[data-action='refresh']",
   );
@@ -168,6 +169,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
   let paper: ZhsExamPaper | null = null;
   let paperTitle = "";
   let bank: ZhsBankInfo | null = null;
+
   let importing: ZhsHomework | null = null;
   let busy = false;
   let closed = false;
@@ -243,6 +245,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
     button.addEventListener("click", () => setTab(button.dataset.tab as Tab));
   }
   bankButton?.addEventListener("click", () => void loadBank());
+
   refreshButton?.addEventListener("click", () => void loadList(true));
   examLoginButton?.addEventListener("click", () => void openExamLogin());
 
@@ -342,13 +345,15 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
   ): Promise<void> {
     const ok =
       !askConfirm ||
-      window.confirm(
+      // The dialog plugin replaces `window.confirm` with an async function,
+      // so its answer has to be awaited: a bare promise is always truthy.
+      (await window.confirm(
       `打开网页作答窗口：${homework.name}\n\n` +
         `1. 窗口会加载平台「作答」页；若平台弹出滑块/安全验证，请先在窗口内手动完成（通过后自动继续）。\n` +
-        `2. 完成后脚本会读取题目并向本地答案库请求计划，窗口内显示「已解析 X/Y 题」和未解析列表。\n` +
-        `3. 计划完整：点「开始自动作答（全解析）」严格提交；计划不完整：点红色「容错试做」（未解析题任选首项，会得低分）先提交，之后在「已提交」点「网页重做」重新提交。\n\n` +
+        `2. 作答页一次显示一题：脚本先为当前这道题匹配答案库，点「自动作答并提交」后逐题匹配、作答并翻页，最后提交。\n` +
+        `3. 严格作答遇到答案库里没有的题会停下（不提交），此时可点红色「容错试做」从这道题继续（这些题任选首项，会得低分），之后可在「已提交」点「网页重做」重新提交。\n\n` +
         `真实提交可能消耗一次尝试机会。确认打开窗口？`,
-      );
+      ));
     if (!ok) return;
     try {
       await api.zhsExamOpenAttemptWindow(
@@ -376,7 +381,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
       notify("平台显示剩余重做次数为 0，无法申请重做。", "info");
       return;
     }
-    const ok = window.confirm(
+    const ok = await window.confirm(
       `申请重做：${homework.name}\n\n` +
         `会打开考试列表窗口，自动切到「已提交」并点击「申请重做」→「确定」。\n` +
         `成功后自动刷新列表并打开作答窗口（窗口内仍需手动完成滑块/安全验证）。\n` +
@@ -404,7 +409,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
     }
   }
   async function openHarvest(homework: ZhsHomework): Promise<void> {
-    const ok = window.confirm(
+    const ok = await window.confirm(
       `打开 AI解析采集窗口？\n\n` +
         `窗口会加载「查看已提交试卷」页，逐个点击「AI解析」并收集解析文本写入本地答案库；\n` +
         `不会提交试卷、不会作答。采集需要几分钟，请保持窗口打开。`,
@@ -489,6 +494,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
     if (view === "list") renderList();
     else if (view === "paper") renderPaper();
     else if (view === "bank") renderBank();
+
     else renderImport();
   }
 

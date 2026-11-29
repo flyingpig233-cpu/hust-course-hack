@@ -34,8 +34,6 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-#[cfg(target_os = "macos")]
-use tauri::webview::cookie::{Cookie, time::OffsetDateTime};
 use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     webview::PageLoadEvent,
@@ -70,8 +68,14 @@ const DIAGNOSTIC_SCRIPT: &str = r##"
   if (window.__ZHS_DIAG_READY__) return;
   window.__ZHS_DIAG_READY__ = true;
   window.__ZHS_LOG_LINES__ = window.__ZHS_LOG_LINES__ || [];
+  // Where this machine keeps the exam log (filled in by the Rust side).
+  window.__ZHS_LOG_HINT__ = %LOG_HINT%;
 
   function root() { return document.documentElement || document.body; }
+
+  function showLogHint(el) {
+    if (el) el.appendChild(document.createTextNode(window.__ZHS_LOG_HINT__ || '%APPDATA%\\hust-course-hack\\logs\\zhs-exam.log'));
+  }
 
   window.__ZHS_PUSH_LOG__ = function (line) {
     window.__ZHS_LOG_LINES__.push(String(line));
@@ -136,10 +140,16 @@ const DIAGNOSTIC_SCRIPT: &str = r##"
       '<button id="__zhs_err_login" style="all:unset;cursor:pointer;padding:8px 18px;border-radius:8px;background:#059669;color:#fff">登录考试系统</button>' +
       '<button id="__zhs_err_copy" style="all:unset;cursor:pointer;padding:8px 18px;border-radius:8px;background:#374151;color:#fff">复制诊断</button>' +
       '</div>' +
-      '<p style="opacity:.65;margin-top:20px;font-size:12.5px">诊断日志：%APPDATA%\\hust-course-hack\\logs\\zhs-exam.log</p>';
+      '<p id="__zhs_err_logpath" style="opacity:.65;margin-top:20px;font-size:12.5px">诊断日志：</p>';
     host.appendChild(panel);
     document.getElementById('__zhs_err_detail').textContent = text;
-    document.getElementById('__zhs_err_reload').onclick = function () { location.reload(); };
+    showLogHint(document.getElementById('__zhs_err_logpath'));
+    document.getElementById('__zhs_err_reload').onclick = function () {
+      // A panel shown before the first navigation sits on about:blank, where
+      // `reload()` would only bring the blank page back.
+      var target = window.__ZHS_TARGET_URL__;
+      if (target) { location.replace(target); } else { location.reload(); }
+    };
     document.getElementById('__zhs_err_login').onclick = window.__ZHS_OPEN_EXAM_LOGIN__;
     document.getElementById('__zhs_err_copy').onclick = function () {
       try {
@@ -184,16 +194,26 @@ const DIAGNOSTIC_SCRIPT: &str = r##"
     panel.setAttribute('style', 'position:fixed;inset:0;z-index:2147483644;background:#f8fafc;color:#0f172a;font:15px/1.8 "Microsoft YaHei",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px;box-sizing:border-box');
     panel.innerHTML =
       '<div style="width:34px;height:34px;border:3px solid #cbd5e1;border-top-color:#2563eb;border-radius:50%;animation:__zhs_spin 1s linear infinite;margin-bottom:14px"></div>' +
-      '<div style="font-weight:700;font-size:16px">正在加载考试页…</div>' +
-      '<div style="opacity:.7;margin-top:6px;font-size:13px">正在打开知到页面；首次使用请在窗口内登录一次考试系统。</div>' +
+      '<div id="__zhs_loading_title" style="font-weight:700;font-size:16px">正在加载考试页…</div>' +
+      '<div id="__zhs_loading_note" style="opacity:.7;margin-top:6px;font-size:13px">正在打开知到页面；首次使用请在窗口内登录一次考试系统。</div>' +
       '<button id="__zhs_loading_login" style="all:unset;cursor:pointer;margin-top:12px;padding:6px 14px;border-radius:8px;background:#2563eb;color:#fff">登录考试系统</button>' +
-      '<div style="opacity:.5;margin-top:16px;font-size:12px">如长时间停留，请查看 %APPDATA%\\hust-course-hack\\logs\\zhs-exam.log</div>';
+      '<div id="__zhs_loading_logpath" style="opacity:.5;margin-top:16px;font-size:12px">如长时间停留，请查看 </div>';
     var style = document.createElement('style');
     style.textContent = '@keyframes __zhs_spin{to{transform:rotate(360deg)}}';
     host.appendChild(style);
     host.appendChild(panel);
+    showLogHint(document.getElementById('__zhs_loading_logpath'));
     var loginLink = document.getElementById('__zhs_loading_login');
     if (loginLink) loginLink.onclick = window.__ZHS_OPEN_EXAM_LOGIN__;
+    // Only the first navigation is watched from Rust; a later one that stalls
+    // (proxy up but not passing traffic, a script hanging) must still say so.
+    setTimeout(function () {
+      if (!document.getElementById('__zhs_loading_panel')) return;
+      var title = document.getElementById('__zhs_loading_title');
+      var note = document.getElementById('__zhs_loading_note');
+      if (title) title.textContent = '考试页加载时间过长';
+      if (note) note.textContent = '请确认网络正常；开着代理/VPN 的话，确认它正在运行（或先关掉再试）。也可以点下面的按钮重新进入。';
+    }, 30000);
   }
 
   function report(kind, message) {
@@ -219,16 +239,56 @@ const DIAGNOSTIC_SCRIPT: &str = r##"
     report('js-rejection', reason && (reason.message || reason));
   });
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', showLoading);
-  } else {
-    setTimeout(showLoading, 0);
+  // The exam shell blocks its parser on about twenty scripts in <head>, so
+  // `DOMContentLoaded` — and with it <body> — can be minutes away on a bad
+  // network and the window would stay white. Paint as soon as the root
+  // element exists instead.
+  function paintWhenRooted(tries) {
+    if (root()) {
+      showLoading();
+    } else if (tries < 250) {
+      setTimeout(function () { paintWhenRooted(tries + 1); }, 10);
+    }
   }
+  paintWhenRooted(0);
 })();
 "##;
 /// How long the exam window waits for the first real page load before showing
 /// the timeout error panel.
+/// How long the exam window waits for the first real page load before showing
+/// the timeout error panel. */
 const EXAM_PAGE_LOAD_TIMEOUT: Duration = Duration::from_secs(25);
+/// Grace for the exam engine's sign-in landing document
+/// (`…/gologin/<encoded target>`), which is meant to bounce to the paper by
+/// itself once the session is set.
+const EXAM_SSO_HOP_GRACE: Duration = Duration::from_millis(2500);
+/// Same for its entry and callback documents (`…/gologin/login`), which move
+/// on within milliseconds when the chain works; only a stalled one lasts.
+const EXAM_SSO_ENTRY_GRACE: Duration = Duration::from_secs(15);
+/// Automatic resumes per window before it explains itself instead of looping.
+const EXAM_SSO_RESUME_LIMIT: usize = 2;
+/// `%LOG_HINT%` in [`DIAGNOSTIC_SCRIPT`]: where this machine keeps the exam
+/// log, filled in per window.
+const LOG_HINT_PLACEHOLDER: &str = "%LOG_HINT%";
+/// Identifier of the exam window's own WebKit data store (macOS 14+). wry
+/// ignores `data_directory` on macOS, so without it the exam window shares
+/// the app's default store — which the login window clears when it closes,
+/// taking the exam login with it (seen live on 2026-11-27).
+#[cfg(target_os = "macos")]
+const EXAM_DATA_STORE_ID: [u8; 16] = *b"zhs-exam-profile";
+/// The hosts whose cookies make up the exam window's sign-in: the passport,
+/// the exam front end and engines, and the passport's own callback host.
+#[cfg(target_os = "macos")]
+const EXAM_SIGNIN_URLS: [&str; 8] = [
+    "https://zhihuishu.com/",
+    "https://passport.zhihuishu.com/",
+    "https://login.zhihuishu.com/",
+    "https://onlineweb.zhihuishu.com/",
+    "https://onlineexamh5new.zhihuishu.com/",
+    "https://studentexam-api.zhihuishu.com/",
+    "https://taurusexam-api.zhihuishu.com/",
+    "https://cloudapi.polymas.com/",
+];
 
 // ---- DTOs ------------------------------------------------------------------
 
@@ -1198,6 +1258,12 @@ pub struct ZhsWebviewPlanDto {
     /// `questionId -> correct option contents` (ids are unstable across attempts).
     pub answers: HashMap<String, Vec<String>>,
     pub unresolved: Vec<ZhsWebviewUnresolvedDto>,
+    /// Questions in the whole paper as the platform lists it, and how many of
+    /// them the bank can answer. Both `0` when the paper could not be fetched.
+    /// The answer page shows one question at a time, so this is the only
+    /// up-front answer to "will a strict run get through the whole paper".
+    pub paper_total: usize,
+    pub paper_resolved: usize,
 }
 
 /// One question whose submitted answer did not earn full marks.
@@ -1261,8 +1327,25 @@ pub async fn zhs_exam_webview_plan(
     let client = exam_client(&state)?;
     let bank = load_bank(&app)?;
     let paper = match find_homework(&client, recruit_id, course_id, &exam_id).await {
-        Ok(homework) => client.paper(&homework).await.ok(),
-        Err(_) => None,
+        Ok(homework) => match client.paper(&homework).await {
+            Ok(paper) => Some(paper),
+            Err(error) => {
+                // Expected for a homework that was never started: the
+                // read-only endpoint only answers started or submitted papers.
+                exam_log(
+                    &app,
+                    format!("webview plan: the whole paper is not available ({error:#})"),
+                );
+                None
+            }
+        },
+        Err(error) => {
+            exam_log(
+                &app,
+                format!("webview plan: homework entry not found ({error:#})"),
+            );
+            None
+        }
     };
     let authoritative: Vec<&ZhsExamQuestion> = paper
         .as_ref()
@@ -1324,12 +1407,21 @@ pub async fn zhs_exam_webview_plan(
         }
     }
     let total = questions.len();
+    let paper_resolved = authoritative
+        .iter()
+        .filter(|question| {
+            bank.resolve(question)
+                .is_some_and(|options| !options.is_empty())
+        })
+        .count();
     Ok(ZhsWebviewPlanDto {
         total,
         resolved: answers.len(),
         complete: unresolved.is_empty() && total > 0,
         answers,
         unresolved,
+        paper_total: authoritative.len(),
+        paper_resolved,
     })
 }
 
@@ -1847,18 +1939,51 @@ fn exam_log_path(app: &AppHandle) -> Option<PathBuf> {
 
 /// Render the visible error panel inside the exam window (never leave it white).
 fn show_exam_error(window: &tauri::WebviewWindow, title: &str, detail: &str) {
-    let Ok(title) = serde_json::to_string(title) else {
-        return;
-    };
-    let Ok(detail) = serde_json::to_string(detail) else {
+    show_exam_error_for(window, title, detail, None);
+}
+
+/// Same, with the page 「重新加载」 goes back to. A panel shown before the
+/// first navigation sits on `about:blank`, where a plain reload only brings
+/// the blank page back.
+fn show_exam_error_for(
+    window: &tauri::WebviewWindow,
+    title: &str,
+    detail: &str,
+    target: Option<&Url>,
+) {
+    let (Ok(title), Ok(detail), Ok(target)) = (
+        serde_json::to_string(title),
+        serde_json::to_string(detail),
+        serde_json::to_string(&target.map(Url::as_str)),
+    ) else {
         return;
     };
     let script = format!(
-        "if (window.__ZHS_SHOW_ERROR__) {{ window.__ZHS_SHOW_ERROR__({title}, {detail}); }}"
+        "window.__ZHS_TARGET_URL__ = {target};\n\
+         if (window.__ZHS_SHOW_ERROR__) {{ window.__ZHS_SHOW_ERROR__({title}, {detail}); }}"
     );
     if let Err(error) = window.eval(script) {
         log::warn!("zhihuishu exam window: cannot render the error panel: {error}");
     }
+}
+
+/// `scheme://host/path` of a webview URL, for logs and panels: the sign-in
+/// URLs carry a CAS `ticket` in their query.
+fn url_without_query(url: &Url) -> String {
+    let mut bare = url.clone();
+    bare.set_query(None);
+    bare.set_fragment(None);
+    bare.to_string()
+}
+
+/// JSON string literal of this machine's exam log path for the panels' hint.
+fn log_hint_json(app: &AppHandle) -> String {
+    exam_log_path(app)
+        .map(|path| {
+            let text = path.to_string_lossy().replace('\\', "/");
+            serde_json::to_string(&text).unwrap_or_else(|_| "null".to_string())
+        })
+        .unwrap_or_else(|| "null".to_string())
 }
 
 /// Render the non-blocking "please log in in this window" banner.
@@ -1878,71 +2003,6 @@ async fn exam_sleep(ms: u64) {
     })
     .await;
 }
-
-/// Put the session's Zhihuishu cookies into the exam window's cookie store
-/// before it navigates.
-///
-/// The window's data directory only isolates and keeps a profile on Windows.
-/// macOS WKWebView ignores it, so the exam window shares the app's default
-/// store — which the login window clears when it closes — and would show the
-/// platform's login page on every open. Seeding the store lets the exam SSO
-/// complete by itself.
-#[cfg(target_os = "macos")]
-async fn seed_exam_window_cookies(app: &AppHandle, window: tauri::WebviewWindow) {
-    let records = app.state::<AppState>().zhs_cookie_records();
-    if records.is_empty() {
-        return;
-    }
-    let total = records.len();
-    let seeded = tauri::async_runtime::spawn_blocking(move || {
-        let now = OffsetDateTime::now_utc();
-        let mut seeded = 0usize;
-        for record in &records {
-            let expiry = if record.expires != 0 {
-                OffsetDateTime::from_unix_timestamp(record.expires)
-            } else {
-                Ok(now)
-            };
-            if expiry.is_ok_and(|expiry| expiry <= now) {
-                continue;
-            }
-            // wry needs a domain on every cookie; the leading dot is what keeps
-            // a parent-domain cookie valid for the exam hosts.
-            let domain = record.domain.trim_start_matches('.');
-            let domain = if record.include_subdomains {
-                format!(".{domain}")
-            } else {
-                domain.to_string()
-            };
-            let mut cookie = Cookie::build((record.name.as_str(), record.value.as_str()))
-                .domain(domain)
-                .path(record.path.as_str());
-            if record.secure {
-                cookie = cookie.secure(true);
-            }
-            if let Ok(expiry) = expiry
-                && record.expires != 0
-            {
-                cookie = cookie.expires(expiry);
-            }
-            if window.set_cookie(cookie.build()).is_ok() {
-                seeded += 1;
-            }
-        }
-        seeded
-    })
-    .await
-    .unwrap_or(0);
-    exam_log(
-        app,
-        format!(
-            "exam window: seeded {seeded}/{total} session cookies into the shared webview store"
-        ),
-    );
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn seed_exam_window_cookies(_app: &AppHandle, _window: tauri::WebviewWindow) {}
 
 /// Debug builds only: open the attempt window at startup so the webview flow
 /// can be exercised without clicking through the UI. `HCH_DEBUG_EXAM` is
@@ -1974,6 +2034,24 @@ pub(crate) fn debug_open_exam_from_env(app: &AppHandle) {
             let client = exam_client(&state)?;
             ensure_not_final(&client, recruit_id, course_id, &exam_id).await?;
             let homework = find_homework(&client, recruit_id, course_id, &exam_id).await?;
+            match client.paper(&homework).await {
+                Ok(paper) => exam_log(
+                    &app,
+                    format!(
+                        "[debug] paper readable: {} questions, {} points; graded score = {}",
+                        paper.questions().count(),
+                        paper
+                            .questions()
+                            .map(|question| question.score)
+                            .sum::<i64>(),
+                        homework
+                            .score
+                            .map(|score| score.to_string())
+                            .unwrap_or_else(|| "none".to_string())
+                    ),
+                ),
+                Err(error) => exam_log(&app, format!("[debug] paper not readable: {error:#}")),
+            }
             open_attempt_window(&app, recruit_id, course_id, &homework)
         }
         .await;
@@ -2029,10 +2107,13 @@ fn open_exam_window(
     let open_started_nav = open_started;
     let recovering = Arc::new(AtomicBool::new(false));
     let recovery_rounds = Arc::new(AtomicUsize::new(0));
+    let sso_resumes = Arc::new(AtomicUsize::new(0));
     let recovering_load = Arc::clone(&recovering);
     let rounds_load = Arc::clone(&recovery_rounds);
+    let sso_resumes_load = Arc::clone(&sso_resumes);
     let target_url_load = exam_url.clone();
-    let initial_script = format!("{DIAGNOSTIC_SCRIPT}\n{script}");
+    let initial_script =
+        format!("{DIAGNOSTIC_SCRIPT}\n{script}").replace(LOG_HINT_PLACEHOLDER, &log_hint_json(app));
     exam_log(
         app,
         format!(
@@ -2071,6 +2152,65 @@ fn open_exam_window(
             // The page did load, so the timeout watcher must stand down.
             loaded_for_load.store(true, Ordering::SeqCst);
 
+            if let Some(stage) = exam_sso_stage(&url) {
+                // The exam engine's own sign-in chain. It used to end on a
+                // blank landing document with the session already valid and
+                // stay there (seen live on 2026-11-27: 27 minutes on a white
+                // window) while this handler logged "still waiting for the
+                // manual login". Give each document its grace, then resume
+                // the paper ourselves if the chain did not move on.
+                exam_log(
+                    &app_load,
+                    format!(
+                        "exam sign-in {stage:?} reached: {}",
+                        url_without_query(&url)
+                    ),
+                );
+                let app_resume = app_load.clone();
+                let window_resume = window.clone();
+                let target_resume = target_url_load.clone();
+                let resumes_resume = Arc::clone(&sso_resumes_load);
+                tauri::async_runtime::spawn(async move {
+                    exam_sleep(stage.grace().as_millis() as u64).await;
+                    // The chain went on by itself (to the passport, the paper
+                    // or a later document): leave it to the platform.
+                    if !window_resume.url().is_ok_and(|current| current == url) {
+                        return;
+                    }
+                    merge_exam_window_cookies(&app_resume).await;
+                    let attempt = resumes_resume.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = window_resume.eval(
+                        "if (window.__ZHS_HIDE_LOGIN_PROMPT__) window.__ZHS_HIDE_LOGIN_PROMPT__();",
+                    );
+                    if attempt > EXAM_SSO_RESUME_LIMIT {
+                        exam_log(
+                            &app_resume,
+                            format!(
+                                "exam sign-in {stage:?} still there after {EXAM_SSO_RESUME_LIMIT} resumes; giving up"
+                            ),
+                        );
+                        show_exam_error_for(
+                            &window_resume,
+                            "考试系统登录未完成",
+                            &format!(
+                                "平台的登录跳转连续 {EXAM_SSO_RESUME_LIMIT} 次都没有回到试卷页。\n最后停在：{}\n\n请点「登录考试系统」重新登录一次；仍然如此的话，请关闭本窗口，回主界面重新登录知到后再试。",
+                                url_without_query(&url)
+                            ),
+                            Some(&target_resume),
+                        );
+                        return;
+                    }
+                    exam_log(
+                        &app_resume,
+                        format!(
+                            "exam sign-in {stage:?} did not continue by itself; resuming the paper (attempt {attempt})"
+                        ),
+                    );
+                    let _ = window_resume.navigate(target_resume);
+                });
+                return;
+            }
+
             let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
             let path = url.path().to_ascii_lowercase();
             let login_page = host.contains("login")
@@ -2100,12 +2240,14 @@ fn open_exam_window(
                         &app_load,
                         format!("login recovery exceeded 3 rounds (last {url})"),
                     );
-                    show_exam_error(
+                    show_exam_error_for(
                         &window,
                         "需要重新登录知到",
                         &format!(
-                            "自动恢复登录已尝试 {rounds} 次仍未获得考试引擎会话。\n最后地址：{url}\n\n请关闭本窗口，回主界面重新登录知到后再试；日志：%APPDATA%\\hust-course-hack\\logs\\zhs-exam.log"
+                            "自动恢复登录已尝试 {rounds} 次仍未获得考试引擎会话。\n最后地址：{}\n\n请点「登录考试系统」重新登录一次，或关闭本窗口，回主界面重新登录知到后再试。",
+                            url_without_query(&url)
                         ),
+                        Some(&target_url_load),
                     );
                     return;
                 }
@@ -2159,20 +2301,7 @@ fn open_exam_window(
                 let target = target_url_load.clone();
                 let recovering_c = Arc::clone(&recovering_load);
                 tauri::async_runtime::spawn(async move {
-                    let app_for_read = app_c.clone();
-                    let records = tauri::async_runtime::spawn_blocking(move || {
-                        app_for_read
-                            .get_webview_window(EXAM_WINDOW_LABEL)
-                            .and_then(|window| read_exam_window_cookies(&window).ok())
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    if let Some(records) = records
-                        && !records.is_empty()
-                    {
-                        app_c.state::<AppState>().merge_zhs_cookies(records);
-                    }
+                    merge_exam_window_cookies(&app_c).await;
                     recovering_c.store(false, Ordering::SeqCst);
                     if let Some(window) = app_c.get_webview_window(EXAM_WINDOW_LABEL) {
                         let _ = window.eval(
@@ -2219,20 +2348,17 @@ fn open_exam_window(
             // manual login performed inside this window also fixes the API client.
             let app_for_cookies = app_merge.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    if let Some(window) = app_for_cookies.get_webview_window(EXAM_WINDOW_LABEL)
-                        && let Ok(records) = read_exam_window_cookies(&window)
-                        && !records.is_empty()
-                    {
-                        app_for_cookies
-                            .state::<AppState>()
-                            .merge_zhs_cookies(records);
-                        log::info!("zhihuishu exam window: merged host cookies into the session");
-                    }
-                })
-                .await;
+                merge_exam_window_cookies(&app_for_cookies).await;
+                log::info!("zhihuishu exam window: merged host cookies into the session");
             });
         });
+
+    // wry ignores `data_directory` on macOS. Without its own store the exam
+    // window shares the app's default WebKit store, which the login window
+    // clears when it closes — so the exam login never survived a main-window
+    // login and the window asked for one every run.
+    #[cfg(target_os = "macos")]
+    let builder = builder.data_store_identifier(EXAM_DATA_STORE_ID);
 
     let window = builder.build().map_err(|error| {
         exam_log(app, format!("window build failed: {error}"));
@@ -2261,7 +2387,45 @@ fn open_exam_window(
         let Some(window) = app_nav_task.get_webview_window(EXAM_WINDOW_LABEL) else {
             return;
         };
-        seed_exam_window_cookies(&app_nav_task, window.clone()).await;
+        #[cfg(target_os = "macos")]
+        {
+            let app_seed = app_nav_task.clone();
+            let window_seed = window.clone();
+            let seeded = tauri::async_runtime::spawn_blocking(move || {
+                seed_exam_signin(&app_seed, &window_seed)
+            })
+            .await
+            .unwrap_or(0);
+            if seeded > 0 {
+                exam_log(
+                    &app_nav_task,
+                    format!("restored the exam window sign-in: {seeded} session cookies"),
+                );
+            }
+        }
+        // The webview goes through the system proxy while the app's own HTTP
+        // connects directly: a proxy that is configured but not running leaves
+        // the window blank (seen live on 2026-11-27). Say so before navigating.
+        let entry_text = nav_url.to_string();
+        let problem = tauri::async_runtime::spawn_blocking(move || {
+            hust_course_hack::login_network_problem(&entry_text)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(problem) = problem {
+            exam_log(
+                &app_nav_task,
+                "navigation skipped: the system proxy is configured but not running",
+            );
+            show_exam_error_for(
+                &window,
+                "考试页加载失败",
+                &format!("{problem}\n\n处理好后点「重新加载」继续。"),
+                Some(&nav_url),
+            );
+            return;
+        }
         match window.navigate(nav_url.clone()) {
             Ok(()) => exam_log(
                 &app_nav_task,
@@ -2272,10 +2436,11 @@ fn open_exam_window(
             ),
             Err(error) => {
                 exam_log(&app_nav_task, format!("navigate failed: {error}"));
-                show_exam_error(
+                show_exam_error_for(
                     &window,
                     "考试页加载失败",
                     &format!("无法打开考试页：{nav_url}\n\n错误：{error}"),
+                    Some(&nav_url),
                 );
             }
         }
@@ -2285,13 +2450,14 @@ fn open_exam_window(
             return;
         }
         exam_log(&app_nav_task, format!("page-load timeout for {nav_url}"));
-        show_exam_error(
+        show_exam_error_for(
             &window,
             "考试页加载超时",
             &format!(
-                "{:?} 内没有收到考试页加载完成事件。\n\n目标地址：{nav_url}\n\n可能原因：网络问题或页面被重定向。\n可点「重新加载」；首次使用请点「登录考试系统」完成一次登录。",
+                "{:?} 内没有收到考试页加载完成事件。\n\n目标地址：{nav_url}\n\n可能原因：网络不通，或者代理/VPN 软件没有正常工作（页面走系统代理）。\n处理后点「重新加载」；首次使用请点「登录考试系统」登录一次。",
                 EXAM_PAGE_LOAD_TIMEOUT
             ),
+            Some(&nav_url),
         );
     });
 
@@ -2406,5 +2572,177 @@ fn exam_page_authenticated_marker(window: &tauri::WebviewWindow) -> bool {
             value == "true" || value == "1"
         }
         Err(_) => false,
+    }
+}
+
+/// The documents of the exam engine's own sign-in chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExamSsoStage {
+    /// `…/gologin/login…`: the entry (no ticket) or the CAS callback.
+    Entry,
+    /// `…/gologin/<encoded target>`: the landing document the chain ends on.
+    Hop,
+}
+
+impl ExamSsoStage {
+    /// How long the platform gets to move on from this document by itself.
+    fn grace(self) -> Duration {
+        match self {
+            Self::Entry => EXAM_SSO_ENTRY_GRACE,
+            Self::Hop => EXAM_SSO_HOP_GRACE,
+        }
+    }
+}
+
+/// Classify a URL of the exam engines' sign-in chain, if it is one.
+fn exam_sso_stage(url: &Url) -> Option<ExamSsoStage> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "studentexam-api.zhihuishu.com" && host != "taurusexam-api.zhihuishu.com" {
+        return None;
+    }
+    let (_, tail) = url.path().split_once("/gologin/")?;
+    Some(if tail.eq_ignore_ascii_case("login") {
+        ExamSsoStage::Entry
+    } else {
+        ExamSsoStage::Hop
+    })
+}
+
+/// Merge the exam window's cookies into the main session, so a sign-in made in
+/// the window also authorizes the app's own exam requests. Runs the cookie
+/// read on a worker: it must not run on the main thread on Windows.
+async fn merge_exam_window_cookies(app: &AppHandle) {
+    let app_for_read = app.clone();
+    let records = tauri::async_runtime::spawn_blocking(move || {
+        let Some(window) = app_for_read.get_webview_window(EXAM_WINDOW_LABEL) else {
+            return Vec::new();
+        };
+        let merged = read_exam_window_cookies(&window).unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        remember_exam_signin(&app_for_read, &window);
+        merged
+    })
+    .await
+    .unwrap_or_default();
+    if !records.is_empty() {
+        app.state::<AppState>().merge_zhs_cookies(records);
+    }
+}
+
+/// Keep the exam window's sign-in for the next run: WebKit drops session
+/// cookies when the app exits, so the passport and exam engine sessions were
+/// gone at every start (seen live on 2026-11-28). Runs on the cookie worker.
+#[cfg(target_os = "macos")]
+fn remember_exam_signin(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let Ok(urls) = EXAM_SIGNIN_URLS
+        .iter()
+        .map(|raw| Url::parse(raw))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return;
+    };
+    let Ok(records) = crate::login::read_cookies_from_window(window, &urls) else {
+        return;
+    };
+    let count = records.len();
+    crate::session::remember_exam(app, &records);
+    exam_log(app, format!("exam sign-in remembered ({count} cookies)"));
+}
+
+/// Put the remembered sign-in back before the exam window's first navigation.
+/// WebKit keeps the persistent cookies itself; only the session cookies (the
+/// passport and exam engine sessions) need this. Must not run on the main
+/// thread: the cookie store answers on it.
+#[cfg(target_os = "macos")]
+fn seed_exam_signin(app: &AppHandle, window: &tauri::WebviewWindow) -> usize {
+    use tauri::webview::Cookie;
+
+    let mut seeded = 0;
+    for record in crate::session::load_exam(app) {
+        let host = record.domain.trim_start_matches('.').to_ascii_lowercase();
+        // A platform-wide cookie is a domain cookie; a host's own stays with it.
+        let domain = if record.include_subdomains {
+            format!(".{host}")
+        } else {
+            host
+        };
+        let mut cookie = Cookie::new(&record.name, &record.value);
+        cookie.set_domain(domain);
+        if !record.path.is_empty() {
+            cookie.set_path(record.path.clone());
+        }
+        if record.secure {
+            cookie.set_secure(true);
+        }
+        match window.set_cookie(cookie) {
+            Ok(()) => seeded += 1,
+            Err(error) => {
+                log::debug!("zhihuishu exam window: could not restore a sign-in cookie: {error}")
+            }
+        }
+    }
+    seeded
+}
+
+#[cfg(test)]
+mod exam_signin_tests {
+    use super::{ExamSsoStage, exam_sso_stage, url_without_query};
+    use url::Url;
+
+    fn url(raw: &str) -> Url {
+        Url::parse(raw).expect("test URL")
+    }
+
+    const TARGET: &str = "https%3A%2F%2Fonlineexamh5new.zhihuishu.com%2FstuExamWeb.html%23%2FwebExamList%2Fdohomework%2F1%2Fa%2Fb%2Fc%2F360%2F0";
+
+    #[test]
+    fn the_landing_document_is_the_hop() {
+        let hop = url(&format!(
+            "https://studentexam-api.zhihuishu.com/studentExam/gateway/f/v1/gologin/{TARGET}"
+        ));
+        assert_eq!(exam_sso_stage(&hop), Some(ExamSsoStage::Hop));
+    }
+
+    #[test]
+    fn the_entry_and_the_callback_are_entry_documents() {
+        let entry = url(
+            "https://studentexam-api.zhihuishu.com/studentExam/gateway/f/v1/gologin/login?fromurl=x",
+        );
+        let callback = url(
+            "https://studentexam-api.zhihuishu.com/studentExam/gateway/f/v1/gologin/login?fromurl=x&ticket=ST-1",
+        );
+        assert_eq!(exam_sso_stage(&entry), Some(ExamSsoStage::Entry));
+        assert_eq!(exam_sso_stage(&callback), Some(ExamSsoStage::Entry));
+    }
+
+    #[test]
+    fn the_paper_and_the_passport_pages_are_not_sign_in_documents() {
+        for raw in [
+            "https://onlineexamh5new.zhihuishu.com/stuExamWeb.html#/webExamList/dohomework/1/a/b/c/360/0",
+            "https://passport.zhihuishu.com/login?service=x",
+            "https://login.zhihuishu.com/?origin=x&service=y",
+            "https://cloudapi.polymas.com/oauth/login/ssoLogin?redirect=x&ticket=y",
+            // A login-looking path on some other host is not the exam engine.
+            "https://studentexam-api.zhihuishu.com.evil.example/studentExam/gateway/f/v1/gologin/login",
+            "https://studentexam-api.zhihuishu.com/studentExam/gateway/t/v1/student/lookHomework",
+        ] {
+            assert_eq!(exam_sso_stage(&url(raw)), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_landing_document_gets_less_grace_than_a_stalled_entry() {
+        assert!(ExamSsoStage::Hop.grace() < ExamSsoStage::Entry.grace());
+    }
+
+    #[test]
+    fn logged_urls_drop_the_ticket_and_the_fragment() {
+        let bare = url_without_query(&url(
+            "https://studentexam-api.zhihuishu.com/studentExam/gateway/f/v1/gologin/login?fromurl=x&ticket=ST-1#frag",
+        ));
+        assert_eq!(
+            bare,
+            "https://studentexam-api.zhihuishu.com/studentExam/gateway/f/v1/gologin/login"
+        );
     }
 }

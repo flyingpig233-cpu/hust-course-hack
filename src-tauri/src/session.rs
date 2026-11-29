@@ -28,6 +28,8 @@ use url::Url;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const SESSION_FILE: &str = "remembered-session.json";
+/// The exam window's own sign-in (Zhihuishu passport and exam engines).
+const EXAM_SESSION_FILE: &str = "remembered-exam-session.json";
 const STORED_SESSION_VERSION: u32 = 1;
 /// A larger file is not one of ours; refuse to parse it.
 const MAX_STORED_SESSION_BYTES: usize = 512 * 1024;
@@ -101,8 +103,12 @@ impl SessionStore {
     }
 
     fn at(directory: PathBuf) -> Self {
+        Self::named(directory, SESSION_FILE)
+    }
+
+    fn named(directory: PathBuf, file: &str) -> Self {
         Self {
-            path: directory.join(SESSION_FILE),
+            path: directory.join(file),
         }
     }
 
@@ -143,7 +149,7 @@ impl SessionStore {
 }
 
 /// Replace `path` with `bytes` in one step, readable by the owner only.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(directory)
         .with_context(|| format!("failed to create {}", directory.display()))?;
@@ -189,11 +195,67 @@ pub(crate) fn remember(app: &AppHandle, platform: Platform, cookies: &[CookieRec
     }
 }
 
-/// Delete the remembered session (the user disconnected).
+fn exam_store(app: &AppHandle) -> Result<SessionStore> {
+    let directory = app
+        .path()
+        .app_data_dir()
+        .context("app data directory is not available")?;
+    Ok(SessionStore::named(directory, EXAM_SESSION_FILE))
+}
+
+/// Delete the remembered session (the user disconnected), together with the
+/// exam window's own sign-in.
 pub(crate) fn forget(app: &AppHandle) {
     let forgotten = SessionStore::open(app).and_then(|store| store.clear());
     if let Err(error) = forgotten {
         log::warn!("could not forget the remembered session: {error:#}");
+    }
+    if let Err(error) = exam_store(app).and_then(|store| store.clear()) {
+        log::warn!("could not forget the exam window sign-in: {error:#}");
+    }
+}
+
+/// Save the exam window's sign-in for the next run (macOS only: WebView2
+/// keeps its own profile).
+///
+/// WebKit drops session cookies when the app exits, so without this the exam
+/// window asks for a sign-in on every run (macOS; WebView2 keeps its own
+/// profile and does not need it).
+#[cfg(target_os = "macos")]
+pub(crate) fn remember_exam(app: &AppHandle, cookies: &[CookieRecord]) {
+    if cookies.is_empty() {
+        return;
+    }
+    let saved = exam_store(app).and_then(|store| {
+        store.save(&StoredSession::new(
+            Platform::Zhihuishu,
+            cookies.to_vec(),
+            now_unix(),
+        ))
+    });
+    if let Err(error) = saved {
+        log::warn!("could not remember the exam window sign-in: {error:#}");
+    }
+}
+
+/// The exam window's remembered sign-in (macOS only): just its session
+/// cookies, because
+/// WebKit keeps the persistent ones itself. Empty when there is none (or it
+/// is unreadable: the window then simply asks for the sign-in).
+#[cfg(target_os = "macos")]
+pub(crate) fn load_exam(app: &AppHandle) -> Vec<CookieRecord> {
+    let loaded = exam_store(app).and_then(|store| store.load());
+    match loaded {
+        Ok(Some(stored)) => stored
+            .cookies
+            .into_iter()
+            .filter(|cookie| cookie.expires == 0)
+            .collect(),
+        Ok(None) => Vec::new(),
+        Err(error) => {
+            log::debug!("no remembered exam window sign-in: {error:#}");
+            Vec::new()
+        }
     }
 }
 
@@ -261,10 +323,13 @@ pub(crate) async fn restore(app: AppHandle) {
         Ok(Some(stored)) => stored,
         Ok(None) => return,
         Err(error) => {
-            // Unreadable, truncated or from another version: it cannot be
-            // used, so drop it instead of warning on every start.
+            // Unreadable, truncated, from another version, or holding nothing
+            // but cookies that expired since (seen live on 2026-11-28: a day
+            // after the login): it cannot be used, so drop it instead of
+            // warning on every start — and say why there is no session, or
+            // the UI would only show a logged-out app.
             log::warn!("discarding the remembered session: {error:#}");
-            forget(&app);
+            reject(&app, SESSION_EXPIRED);
             return;
         }
     };
@@ -405,6 +470,55 @@ mod tests {
 
     fn stored(cookies: Vec<CookieRecord>) -> StoredSession {
         StoredSession::new(Platform::Zhihuishu, cookies, 1_700_000_000)
+    }
+
+    fn exam_scratch(tag: &str) -> (Scratch, SessionStore) {
+        let scratch = Scratch::new(tag);
+        let store = SessionStore::named(scratch.0.clone(), super::EXAM_SESSION_FILE);
+        (scratch, store)
+    }
+
+    #[test]
+    fn the_exam_sign_in_lives_in_its_own_file() {
+        let (scratch, exam) = exam_scratch("own-file");
+        exam.save(&stored(vec![cookie("JSESSIONID", 0)]))
+            .expect("save");
+        assert!(exam.exists(), "the exam sign-in file exists");
+        assert!(
+            !scratch.store().exists(),
+            "the main session file is untouched"
+        );
+    }
+
+    #[test]
+    fn clearing_the_main_session_clears_the_exam_sign_in_too() {
+        let (scratch, exam) = exam_scratch("clear-both");
+        exam.save(&stored(vec![cookie("JSESSIONID", 0)]))
+            .expect("save");
+        scratch.store().clear().expect("clear");
+        exam.clear().expect("clear the exam sign-in");
+        assert!(!exam.exists());
+    }
+
+    #[test]
+    fn the_exam_file_round_trips_session_cookies() {
+        let (_scratch, exam) = exam_scratch("roundtrip");
+        let session = cookie("JSESSIONID", 0);
+        exam.save(&stored(vec![session.clone(), cookie("acw_tc", i64::MAX)]))
+            .expect("save");
+        let loaded = exam.load().expect("load").expect("a stored sign-in");
+        assert_eq!(loaded.cookies.len(), 2, "both cookies are still stored");
+        assert_eq!(loaded.platform, Platform::Zhihuishu);
+        // Only the session cookie needs putting back; the persistent one is
+        // WebKit's to keep.
+        assert_eq!(
+            loaded
+                .cookies
+                .iter()
+                .filter(|cookie| cookie.expires == 0)
+                .collect::<Vec<_>>(),
+            vec![&session]
+        );
     }
 
     #[test]
