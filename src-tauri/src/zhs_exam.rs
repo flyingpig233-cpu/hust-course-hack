@@ -1264,6 +1264,13 @@ pub struct ZhsWebviewPlanDto {
     /// up-front answer to "will a strict run get through the whole paper".
     pub paper_total: usize,
     pub paper_resolved: usize,
+    /// Questions in `answers` that a large language model answered rather
+    /// than the bank (only when the user switched the model on). Its answers
+    /// can be wrong, so the page asks before submitting them.
+    pub ai_answered: Vec<String>,
+    /// Whether such a model is configured: the page then knows that the
+    /// questions it has not seen yet can be answered too.
+    pub ai_enabled: bool,
 }
 
 /// One question whose submitted answer did not earn full marks.
@@ -1354,6 +1361,8 @@ pub async fn zhs_exam_webview_plan(
 
     let mut answers: HashMap<String, Vec<String>> = HashMap::new();
     let mut unresolved = Vec::new();
+    // Kept for the model, which answers what the bank cannot.
+    let mut built: HashMap<String, ZhsExamQuestion> = HashMap::new();
     for dom in &questions {
         let dom_question = ZhsExamQuestion {
             id: dom.question_id.clone(),
@@ -1405,6 +1414,57 @@ pub async fn zhs_exam_webview_plan(
                 stem: dom.stem.clone(),
             }),
         }
+        built.insert(dom.question_id.clone(), dom_question);
+    }
+    // The bank has nothing for these. A model the user configured is asked
+    // next, one question at a time; whatever it cannot answer stays unresolved.
+    let mut ai_answered = Vec::new();
+    let model = crate::ai_config::enabled(&app);
+    if let Some(config) = model.as_ref().filter(|_| !unresolved.is_empty()) {
+        let mut still_unresolved = Vec::new();
+        for item in unresolved {
+            let answered = match built.get(&item.question_id) {
+                Some(question) => {
+                    match hust_course_hack::zhihuishu::answer_question(config, question).await {
+                        Ok(Some(answer)) => Some(answer.contents),
+                        Ok(None) => {
+                            exam_log(
+                                &app,
+                                format!(
+                                    "webview plan: the model named no option of question {}",
+                                    item.question_id
+                                ),
+                            );
+                            None
+                        }
+                        Err(error) => {
+                            // The model's error text never carries the key.
+                            exam_log(
+                                &app,
+                                format!("webview plan: the model could not be asked: {error:#}"),
+                            );
+                            None
+                        }
+                    }
+                }
+                None => None,
+            };
+            match answered {
+                Some(contents) if !contents.is_empty() => {
+                    exam_log(
+                        &app,
+                        format!(
+                            "webview plan: question {} answered by the model",
+                            item.question_id
+                        ),
+                    );
+                    answers.insert(item.question_id.clone(), contents);
+                    ai_answered.push(item.question_id.clone());
+                }
+                _ => still_unresolved.push(item),
+            }
+        }
+        unresolved = still_unresolved;
     }
     let total = questions.len();
     let paper_resolved = authoritative
@@ -1422,6 +1482,8 @@ pub async fn zhs_exam_webview_plan(
         unresolved,
         paper_total: authoritative.len(),
         paper_resolved,
+        ai_answered,
+        ai_enabled: model.is_some(),
     })
 }
 

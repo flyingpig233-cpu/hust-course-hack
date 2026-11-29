@@ -203,6 +203,20 @@ Run from the repo root in PowerShell:
   proxy, the app's own HTTP does not) and shows the explanation instead of
   navigating into a blank page; 「重新加载」 in an error panel goes back to the
   paper (`show_exam_error_for`), not to the `about:blank` it was painted on.
+- Answering with a large language model is opt-in
+  (`src/zhihuishu/ai_answer.rs`, `src-tauri/src/ai_config.rs`): nothing is
+  sent anywhere until the user enters an OpenAI-compatible endpoint, a model
+  and an API key and switches it on. The key lives in `ai-answer-config.json`
+  (owner-only) and never crosses the IPC boundary — the UI only gets
+  `hasKey` — nor appears in logs or error text. `answer_question` sends the
+  question's type, stem and options only, and `match_reply` accepts nothing
+  but an unambiguous answer (letters that name existing options, exactly one
+  for a single-choice question, 对/错 for a true/false one); anything else is
+  "no answer", never a guess. `zhs_exam_webview_plan` asks it for the
+  questions the bank cannot answer and reports them as `aiAnswered`
+  (`aiEnabled` tells the page the rest can be answered too); the page asks for
+  confirmation before a run that relies on it. Keep its tests on the local
+  mock endpoint (`tests/ai_answer_mock.rs`), never a real key.
 - A captcha only counts when a widget is rendered and is the topmost element
   at its centre (`captchaVisible`). Never detect it from page text: the
   paper's own instructions match `请点击.*验证`, which parked the script in

@@ -3343,6 +3343,54 @@ details[open] > .tree-summary > .tree-chevron {
   font-size: 12.5px;
 }
 
+/* 大模型分析 settings (opt-in) */
+.exam-model-form {
+  display: grid;
+  gap: 14px;
+  padding: 6px 2px 14px;
+}
+
+.exam-model-form label {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.exam-model-form label.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.exam-model-form input[type="text"],
+.exam-model-form input[type="password"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.exam-model-form input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.exam-model-presets,
+.exam-model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
 .exam-import-area {
   width: 100%;
   min-height: 180px;

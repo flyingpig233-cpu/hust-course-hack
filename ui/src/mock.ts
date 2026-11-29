@@ -3,6 +3,7 @@
 // and reviewed without a real student session.
 import { demoEmit } from "./bus";
 import type {
+  AiAnswerConfig,
   AnswerBankInfo,
   Card,
   Chapter,
@@ -1176,6 +1177,12 @@ const zhsExamSubmitted: ZhsExamList = {
 
 let zhsDemoBankTotal = 3;
 let zhsDemoAiEntries = 1;
+let demoAiConfig: AiAnswerConfig = {
+  enabled: false,
+  baseUrl: "",
+  model: "",
+  hasKey: false,
+};
 export const mockApi = {
   async sessionInfo(): Promise<SessionInfo | null> {
     await sleep(120);
@@ -2007,6 +2014,37 @@ export const mockApi = {
     throw new Error(
       "演示模式不会提交真实试卷；请连接真实知到账号并在确认后执行。",
     );
+  },
+
+  async aiAnswerConfigGet(): Promise<AiAnswerConfig> {
+    await sleep(60);
+    return { ...demoAiConfig };
+  },
+
+  async aiAnswerConfigSet(
+    baseUrl: string,
+    model: string,
+    apiKey: string | null,
+    enabled: boolean,
+  ): Promise<AiAnswerConfig> {
+    await sleep(120);
+    const key = (apiKey ?? "").trim();
+    if (enabled && !(baseUrl.trim() && model.trim() && (demoAiConfig.hasKey || key))) {
+      throw new Error("请填写接口地址、模型名和 API Key");
+    }
+    demoAiConfig = {
+      enabled,
+      baseUrl: baseUrl.trim(),
+      model: model.trim(),
+      hasKey: demoAiConfig.hasKey || !!key,
+    };
+    return { ...demoAiConfig };
+  },
+
+  async aiAnswerConfigClear(): Promise<AiAnswerConfig> {
+    await sleep(80);
+    demoAiConfig = { enabled: false, baseUrl: "", model: "", hasKey: false };
+    return { ...demoAiConfig };
   },
 
   async zhsExamBankInfo(): Promise<ZhsBankInfo> {

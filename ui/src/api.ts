@@ -23,6 +23,7 @@ import type {
   UlWatchSummary,
   WatchRequest,
   WatchSummary,
+  AiAnswerConfig,
   ZhsAiEntry,
   ZhsAnswerResult,
   ZhsBankInfo,
@@ -114,6 +115,21 @@ const tauriApi = {
       dryRun,
     }),
   zhsExamBankInfo: () => invoke<ZhsBankInfo>("zhs_exam_bank_info"),
+  aiAnswerConfigGet: () => invoke<AiAnswerConfig>("ai_answer_config_get"),
+  /** An empty `apiKey` keeps the stored one. */
+  aiAnswerConfigSet: (
+    baseUrl: string,
+    model: string,
+    apiKey: string | null,
+    enabled: boolean,
+  ) =>
+    invoke<AiAnswerConfig>("ai_answer_config_set", {
+      baseUrl,
+      model,
+      apiKey,
+      enabled,
+    }),
+  aiAnswerConfigClear: () => invoke<AiAnswerConfig>("ai_answer_config_clear"),
   zhsExamRecordAi: (
     recruitId: number,
     courseId: number,

@@ -842,14 +842,18 @@
           (plan.paperResolved || 0) +
           ' of ' +
           (plan.paperTotal || 0) +
-          ' questions of the paper',
+          ' questions of the paper' +
+          (plan.aiEnabled ? '; the model answers the rest' : ''),
       );
       if (unresolvedNode) {
         var unresolved = plan.unresolved || [];
         if (unresolved.length) {
           unresolvedNode.style.display = 'block';
           unresolvedNode.innerHTML =
-            '答案库里没有答案的题（容错试做会任选首项，会得低分）：<br>' +
+            (plan.aiEnabled
+              ? '答案库和大模型都没有明确答案的题'
+              : '答案库里没有答案的题') +
+            '（容错试做会任选首项，会得低分）：<br>' +
             unresolved
               .slice(0, 20)
               .map(function (item) {
@@ -869,20 +873,36 @@
       if (plan.paperTotal > 0 && plan.paperResolved >= plan.paperTotal) {
         coverage = total > 1 ? '本试卷共 ' + total + ' 题，答案库全部能答。' : '';
       } else if (plan.paperTotal > 0) {
-        coverage =
-          '本试卷共 ' +
-          total +
-          ' 题，答案库能答 ' +
-          plan.paperResolved +
-          ' 题：严格作答会在第一道没有答案的题前停下（不提交），到时可点红色「容错试做」继续。';
+        coverage = plan.aiEnabled
+          ? '本试卷共 ' +
+            total +
+            ' 题：答案库能答 ' +
+            plan.paperResolved +
+            ' 题，其余的题交给大模型分析作答。'
+          : '本试卷共 ' +
+            total +
+            ' 题，答案库能答 ' +
+            plan.paperResolved +
+            ' 题：严格作答会在第一道没有答案的题前停下（不提交），到时可点红色「容错试做」继续。';
       } else if (total) {
         coverage = '本试卷共 ' + total + ' 题。';
       }
-      if (plan.complete) {
+      if (plan.complete && answeredByModel(plan, shown.questionId)) {
+        setStatus(
+          '第 ' +
+            number +
+            ' 题由大模型分析作答（可能出错）。' +
+            '答案库里没有答案的题都会这样处理，给不出明确答案的题会停下、不提交。' +
+            coverage +
+            '点击「自动作答并提交」后逐题作答并提交。',
+        );
+        log('第 ' + number + ' 题由大模型分析作答。');
+      } else if (plan.complete) {
         setStatus(
           '第 ' +
             number +
             ' 题已匹配到答案。' +
+            (plan.aiEnabled ? '答案库里没有答案的题会交给大模型分析作答（可能出错）。' : '') +
             coverage +
             '点击「自动作答并提交」后逐题作答并提交。',
         );
@@ -891,9 +911,14 @@
         setStatus(
           '第 ' +
             number +
-            ' 题在答案库里没有答案，严格模式不可用。' +
+            ' 题' +
+            (plan.aiEnabled ? '答案库和大模型都没有给出明确答案' : '在答案库里没有答案') +
+            '，严格模式不可用。' +
             coverage +
-            '可点红色「容错试做」：没有答案的题任选首项（会得低分）。',
+            '可点红色「容错试做」：没有答案的题任选首项（会得低分）。' +
+            (plan.aiEnabled
+              ? ''
+              : '\n想按分析作答：到主界面「作业/考试」右上角的「大模型分析」里配置并开启大模型。'),
         );
         log(
           '未解析题目 id：' +
@@ -920,6 +945,8 @@
         unresolved: [],
         paperTotal: 0,
         paperResolved: 0,
+        aiAnswered: [],
+        aiEnabled: false,
       };
       A.planned = true;
       updatePlanButtons();
@@ -932,6 +959,15 @@
     var match = pageText().match(/(?:得分|成绩|分数)[^0-9]{0,4}(\d{1,3}(?:\.\d+)?)/);
     if (match) return Number(match[1]);
     return null;
+  }
+
+  /** Whether the app answers questions the bank cannot with a model. */
+  function modelEnabled() {
+    return !!(A.plan && A.plan.aiEnabled);
+  }
+
+  function answeredByModel(plan, questionId) {
+    return (plan.aiAnswered || []).indexOf(questionId) >= 0;
   }
 
   function updatePlanButtons() {
@@ -1021,6 +1057,18 @@
   async function startMode(mode) {
     if (A.running || !A.plan) return;
     if (mode === 'strict' && (!A.plan.complete || A.strictBlocked)) return;
+    if (mode === 'strict' && modelEnabled()) {
+      // The page shows one question at a time, so how many of the others the
+      // bank covers is only known while the run goes: say what happens to
+      // the rest before anything is submitted.
+      var confirmed = await askUser(
+        '答案库里没有答案的题，会交给大模型分析作答（题目和选项会发送给你配置的接口）。\n' +
+          '大模型也可能答错；它给不出明确答案的题会停下、不提交。\n\n' +
+          '全部答完后会真实提交。确认开始？',
+        '开始作答',
+      );
+      if (!confirmed || A.running) return;
+    }
     if (mode === 'tolerant') {
       var ok = await askUser(
         '容错试做会把答案库里没有的题任选首项（多选只选一项），这些题会得低分。\n' +
@@ -1049,7 +1097,11 @@
       'plan for question ' +
         (questionNumber() || '?') +
         ': ' +
-        (found.length ? 'resolved' : 'no answer'),
+        (found.length
+          ? answeredByModel(plan, question.questionId)
+            ? 'answered by the model'
+            : 'resolved'
+          : 'no answer'),
     );
     return found.slice();
   }
@@ -1144,7 +1196,9 @@
           stopRun(
             '第 ' +
               number +
-              ' 题在答案库里没有答案，已暂停：未提交，前面题目的答案已保存。\n可点红色「容错试做」从本题继续（没有答案的题任选首项，会得低分），或手动完成后自行提交。',
+              ' 题' +
+                (modelEnabled() ? '答案库和大模型都没有给出明确答案' : '在答案库里没有答案') +
+                '，已暂停：未提交，前面题目的答案已保存。\n可点红色「容错试做」从本题继续（没有答案的题任选首项，会得低分），或手动完成后自行提交。',
           );
           return;
         }

@@ -755,6 +755,17 @@ export interface ZhsBankInfo {
   path: string;
 }
 
+/**
+ * Settings for answering questions the bank cannot with a large language
+ * model. The key itself never reaches the UI: only whether one is stored.
+ */
+export interface AiAnswerConfig {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+}
+
 export interface ZhsRecordAiResult {
   recorded: number;
   skipped: number;

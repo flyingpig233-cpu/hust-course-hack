@@ -1,5 +1,6 @@
 //! Tauri shell around the `hust-course-hack` crawler core.
 
+mod ai_config;
 mod commands;
 mod events;
 mod login;
@@ -42,6 +43,9 @@ pub fn run() {
             commands::answer_bank_info,
             commands::cancel_job,
             commands::save_text_file,
+            ai_config::ai_answer_config_get,
+            ai_config::ai_answer_config_set,
+            ai_config::ai_answer_config_clear,
             zhihuishu::zhs_list_courses,
             zhihuishu::zhs_add_course,
             zhihuishu::zhs_course_detail,
