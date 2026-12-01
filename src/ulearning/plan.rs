@@ -228,8 +228,11 @@ async fn plan_section(
     }
 
     let mut page_plans = Vec::with_capacity(pages.len());
-    let mut contents = stream::iter(&pages)
-        .map(|page| async move { (page, client.page_content(page.id).await) })
+    let mut contents = stream::iter(pages)
+        .map(|page| async move {
+            let content = client.page_content(page.id).await;
+            (page, content)
+        })
         .buffered(PLAN_READ_CONCURRENCY);
     while let Some((page, content)) = contents.next().await {
         let content = match content {
@@ -243,19 +246,20 @@ async fn plan_section(
             plan.note = format!("页面「{}」包含暂不支持的元素", page.name);
             return Ok(plan);
         }
-        let kind = page_kind(page, &content);
+        let kind = page_kind(&page, &content);
         let mut answers = Vec::new();
         if kind == UlPageKind::Practice {
             if content.questions.is_empty() {
                 plan.note = format!("练习页「{}」没有题目", page.name);
                 return Ok(plan);
             }
-            let mut answer_reads = stream::iter(&content.questions)
-                .map(|question| async move {
-                    (
-                        question,
-                        client.question_answer(question.question_id, page.id).await,
-                    )
+            let questions = &content.questions;
+            let page_id = page.id;
+            let mut answer_reads = stream::iter(0..questions.len())
+                .map(|index| async move {
+                    let question = &questions[index];
+                    let answer = client.question_answer(question.question_id, page_id).await;
+                    (question, answer)
                 })
                 .buffered(PLAN_READ_CONCURRENCY);
             while let Some((question, result)) = answer_reads.next().await {
@@ -277,7 +281,7 @@ async fn plan_section(
                 }
             }
         }
-        let mut page_plan = match page_plan(page, &content, answers) {
+        let mut page_plan = match page_plan(&page, &content, answers) {
             Ok(page_plan) => page_plan,
             Err(error) => {
                 plan.note = error.to_string();
