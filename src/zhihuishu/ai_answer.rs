@@ -162,8 +162,12 @@ async fn chat(config: &AiAnswerConfig, prompt: &str) -> Result<String> {
             snippet(&redact(&text, &config.api_key))
         );
     }
-    let value: Value = serde_json::from_str(text.trim())
-        .with_context(|| format!("大模型接口的返回不是 JSON：{}", snippet(&text)))?;
+    let value: Value = serde_json::from_str(text.trim()).with_context(|| {
+        format!(
+            "大模型接口的返回不是 JSON：{}",
+            snippet(&redact(&text, &config.api_key))
+        )
+    })?;
     let content = value
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -203,11 +207,69 @@ fn judge_side(content: &str) -> Option<bool> {
         .collect::<String>()
         .to_lowercase();
     let text = text.trim_matches(|ch: char| matches!(ch, '.' | '。' | '、' | '!'));
+    judge_token_side(text)
+}
+
+fn judge_token_side(text: &str) -> Option<bool> {
     match text {
         "对" | "正确" | "√" | "✓" | "是" | "t" | "true" | "right" => Some(true),
         "错" | "错误" | "×" | "✗" | "否" | "f" | "false" | "wrong" => Some(false),
         _ => None,
     }
+}
+
+/// Remove punctuation that can cleanly surround a complete answer token.
+/// Question marks are excluded because they can signal uncertainty.
+fn trim_reply_punctuation(reply: &str) -> &str {
+    reply.trim_matches(|ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '.' | '。'
+                    | '!'
+                    | '！'
+                    | ','
+                    | '，'
+                    | '、'
+                    | ';'
+                    | '；'
+                    | ':'
+                    | '：'
+                    | '('
+                    | ')'
+                    | '（'
+                    | '）'
+                    | '['
+                    | ']'
+                    | '【'
+                    | '】'
+                    | '「'
+                    | '」'
+                    | '『'
+                    | '』'
+                    | '"'
+                    | '\''
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+            )
+    })
+}
+
+/// Parse a complete verdict token. The one supported label form is retained
+/// for compatibility; surrounding prose and negated phrases are not answers.
+fn judge_reply_side(normalized_reply: &str) -> Option<bool> {
+    let mut token = trim_reply_punctuation(normalized_reply);
+    if let Some(answer) = token.strip_prefix("正确答案:") {
+        token = trim_reply_punctuation(answer);
+    }
+    // Keep the previously supported, complete sentence form while rejecting
+    // arbitrary prose that merely contains a verdict word.
+    if token == "该说法不正确" {
+        return Some(false);
+    }
+    judge_token_side(&token.to_lowercase())
 }
 
 fn is_true_false(question: &ZhsExamQuestion) -> bool {
@@ -224,46 +286,38 @@ fn is_true_false(question: &ZhsExamQuestion) -> bool {
 /// Map a model reply onto the question's options (in option order).
 ///
 /// Only an unambiguous reply maps: the letters must name existing options, a
-/// single-choice question takes exactly one, and a true/false question's
-/// verdict is the last side its reply mentions (「正确答案：错误」 is 错误).
+/// single-choice question takes exactly one, and a true/false question must
+/// contain one complete verdict token (or one bare option letter).
 pub fn match_reply(reply: &str, question: &ZhsExamQuestion) -> Option<Vec<String>> {
     if question.options.is_empty() {
         return None;
     }
     let reply = normalize_reply(reply);
 
-    if is_true_false(question) && reply.chars().count() <= 20 {
-        let mut verdict: Option<bool> = None;
-        let mut skip_until = 0;
-        for (index, ch) in reply.char_indices() {
-            if index < skip_until {
-                continue;
-            }
-            let rest = &reply[index..];
-            let (length, side) = if rest.starts_with("不正确") {
-                ("不正确".len(), false)
-            } else if rest.starts_with("正确") {
-                ("正确".len(), true)
-            } else if rest.starts_with("错误") {
-                ("错误".len(), false)
-            } else {
-                match ch {
-                    '对' | '√' | '✓' => (ch.len_utf8(), true),
-                    '错' | '×' | '✗' => (ch.len_utf8(), false),
-                    _ => continue,
-                }
-            };
-            verdict = Some(side);
-            skip_until = index + length;
-        }
-        if let Some(verdict) = verdict {
+    if is_true_false(question) {
+        let content = if let Some(verdict) = judge_reply_side(&reply) {
             let option = question
                 .options
                 .iter()
                 .find(|option| judge_side(&option.content) == Some(verdict))?;
-            let content = option.content.trim();
-            return (!content.is_empty()).then(|| vec![content.to_string()]);
-        }
+            option.content.as_str()
+        } else {
+            // Preserve the supported letter-only form, but do not let text
+            // containing a verdict plus an option letter fall through.
+            let token = trim_reply_punctuation(&reply);
+            if token.len() != 1 {
+                return None;
+            }
+            let letter = token.chars().next()?.to_ascii_uppercase();
+            if !matches!(letter, 'A' | 'B') {
+                return None;
+            }
+            question.options[letter as usize - 'A' as usize]
+                .content
+                .as_str()
+        };
+        let content = content.trim();
+        return (!content.is_empty()).then(|| vec![content.to_string()]);
     }
 
     // The model was told to answer with letters alone. A longer reply is a
@@ -394,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn a_true_false_answer_is_the_side_the_reply_ends_on() {
+    fn a_true_false_answer_must_be_a_complete_verdict_or_option_letter() {
         let judge = question("判断题", &["对", "错"]);
         assert_eq!(match_reply("错", &judge), Some(vec!["错".to_string()]));
         assert_eq!(
@@ -402,12 +456,33 @@ mod tests {
             Some(vec!["错".to_string()])
         );
         assert_eq!(
-            match_reply("该说法不正确", &judge),
+            match_reply("（对。）", &judge),
+            Some(vec!["对".to_string()])
+        );
+        assert_eq!(match_reply("true!", &judge), Some(vec!["对".to_string()]));
+        assert_eq!(match_reply("wrong", &judge), Some(vec!["错".to_string()]));
+        assert_eq!(
+            match_reply("该说法不正确。", &judge),
             Some(vec!["错".to_string()])
         );
         assert_eq!(match_reply("对", &judge), Some(vec!["对".to_string()]));
         // Answered with a letter instead.
         assert_eq!(match_reply("A", &judge), Some(vec!["对".to_string()]));
+        let reversed = question("判断题", &["错", "对"]);
+        assert_eq!(match_reply("B", &reversed), Some(vec!["对".to_string()]));
+
+        for reply in [
+            "不对",
+            "不正确",
+            "我认为该说法不正确",
+            "无法判断对错",
+            "正确但是不确定",
+            "对还是错",
+            "对 B",
+            "对？",
+        ] {
+            assert_eq!(match_reply(reply, &judge), None, "reply: {reply}");
+        }
     }
 
     #[test]

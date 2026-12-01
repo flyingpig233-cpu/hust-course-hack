@@ -767,7 +767,11 @@ pub(crate) async fn session_from_cookies(
     match platform {
         Platform::Hust => hust_session(cookies).await,
         Platform::Zhihuishu => {
-            let Some((client, user)) = verify_zhihuishu(cookies).await? else {
+            // A remembered session must retain the captured cookie scopes:
+            // the exam engines keep separate same-name JSESSIONID cookies.
+            // The interactive login still uses its browser-header bootstrap
+            // before it warms those engine sessions.
+            let Some((client, user)) = verify_zhihuishu_scoped(cookies).await? else {
                 return Ok(None);
             };
             let courses = zhs_courses_best_effort(&client).await;
@@ -838,6 +842,20 @@ async fn verify_zhihuishu(cookies: &[CookieRecord]) -> Result<Option<(ZhsClient,
         return Ok(None);
     }
     let client = ZhsClient::from_cookie_header(&cookie_header(cookies))?;
+    verify_zhihuishu_client(client).await.map(Some)
+}
+
+/// Verify a remembered Zhihuishu session while keeping each captured cookie
+/// on its original host/domain/path scope for later exam-engine requests.
+async fn verify_zhihuishu_scoped(cookies: &[CookieRecord]) -> Result<Option<(ZhsClient, ZhsUser)>> {
+    if !cookies.iter().any(|cookie| cookie.name == "CASLOGC") {
+        return Ok(None);
+    }
+    let client = zhs_client_from_records(cookies)?;
+    verify_zhihuishu_client(client).await.map(Some)
+}
+
+async fn verify_zhihuishu_client(client: ZhsClient) -> Result<(ZhsClient, ZhsUser)> {
     let user = client
         .login_user()
         .await
@@ -845,7 +863,7 @@ async fn verify_zhihuishu(cookies: &[CookieRecord]) -> Result<Option<(ZhsClient,
     if user.is_teacher {
         return Err(anyhow!("知到教师账号不支持秒刷，请使用学生账号登录知到"));
     }
-    Ok(Some((client, user)))
+    Ok((client, user))
 }
 
 /// Validate the captured Ulearning cookies with `GET /user`; `None` while the

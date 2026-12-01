@@ -28,6 +28,7 @@ Run from the repo root in PowerShell:
 - `npm run tauri dev` / `npm run tauri build`
 - `npm run build`
 - `cargo test -p hust-course-hack`
+- `cargo test -p hust-course-hack-gui` (run `npm run build` first)
 - `cargo fmt --all --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - Debug builds only: `HCH_DEBUG_LOGIN=hust` (or `zhihuishu`, `ulearning`,
@@ -96,6 +97,9 @@ Run from the repo root in PowerShell:
   identity semantics (name + domain + host-only flag + path): reqwest's
   built-in Jar merges same-name cookies of different scopes, which breaks the
   platforms' portal/sub-app cookie pairs (`JSESSIONID`, `route`).
+  For response cookies, `Max-Age` takes precedence over `Expires`. A zero or
+  negative age deletes only the matching cookie identity, and a positive age
+  sets the expiry relative to when the response arrives.
 - Cookie values must never cross the IPC boundary. The frontend only sees
   `SessionInfo { cookieSource, cookieCount }`; do not add commands that return
   cookie contents.
@@ -114,7 +118,9 @@ Run from the repo root in PowerShell:
   verifies a session, its cookie records are written to
   `remembered-session.json` in the app data directory (owner-only, replaced
   atomically). On start `session::restore` re-checks them through
-  `login::session_from_cookies`, the same code the login window uses.
+  `login::session_from_cookies`. Zhihuishu restore builds and verifies the
+  client from scoped records via `zhs_client_from_records` so each exam engine
+  receives its own `JSESSIONID`.
   Accepted → `session-changed`; refused by a reachable platform → file deleted
   and "上次保存的登录已失效"; an unusable file (unreadable, or nothing but
   cookies that expired since) → the same message, never a silent drop;
@@ -209,10 +215,12 @@ Run from the repo root in PowerShell:
   and an API key and switches it on. The key lives in `ai-answer-config.json`
   (owner-only) and never crosses the IPC boundary — the UI only gets
   `hasKey` — nor appears in logs or error text. `answer_question` sends the
-  question's type, stem and options only, and `match_reply` accepts nothing
-  but an unambiguous answer (letters that name existing options, exactly one
-  for a single-choice question, 对/错 for a true/false one); anything else is
-  "no answer", never a guess. `zhs_exam_webview_plan` asks it for the
+  question's type, stem and options only. Redact the API key before including
+  any provider response snippet in an error, including malformed HTTP 200
+  responses. `match_reply` accepts option letters and requires exactly one
+  for single-choice questions. A true/false reply must match an unambiguous
+  answer form in full. Uncertain or conflicting replies leave the question
+  unresolved. `zhs_exam_webview_plan` asks it for the
   questions the bank cannot answer and reports them as `aiAnswered`
   (`aiEnabled` tells the page the rest can be answered too); the page asks for
   confirmation before a run that relies on it. Keep its tests on the local

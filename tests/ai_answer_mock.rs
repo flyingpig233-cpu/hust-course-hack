@@ -185,12 +185,25 @@ async fn a_provider_error_never_shows_the_key() {
 
 #[tokio::test]
 async fn a_reply_that_is_not_json_is_an_error() {
-    let (base, _captured, server) = spawn_endpoint(vec![(200, "<html>gateway error</html>")]);
+    let (base, _captured, server) = spawn_endpoint(vec![(
+        200,
+        "<html>gateway error: test-key-must-stay-secret</html>",
+    )]);
     let error = answer_question(&config(&base), &single_choice_question())
         .await
         .expect_err("not JSON");
     server.join().expect("server thread");
-    assert!(format!("{error:#}").contains("不是 JSON"), "{error:#}");
+    let message = format!("{error:#}");
+    assert!(message.contains("不是 JSON"), "{message}");
+    assert!(!message.contains(KEY), "the key leaked into: {message}");
+    assert!(
+        message.contains("***"),
+        "the snippet should be redacted: {message}"
+    );
+    assert!(
+        !format!("{error:?}").contains(KEY),
+        "the key leaked into: {error:?}"
+    );
 }
 
 #[tokio::test]

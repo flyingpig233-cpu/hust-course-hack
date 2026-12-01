@@ -145,6 +145,33 @@ fn default_path(url: &Url) -> String {
     }
 }
 
+/// Read the last syntactically valid Max-Age attribute. Invalid values are
+/// ignored so Expires remains the fallback, as required by cookie semantics.
+/// Large positive integers saturate at `i64::MAX`; every valid negative age
+/// maps to zero because both mean immediate expiration.
+fn max_age_seconds(set_cookie: &str) -> Option<i64> {
+    set_cookie
+        .split(';')
+        .skip(1)
+        .filter_map(|attribute| {
+            let (name, value) = attribute.trim().split_once('=')?;
+            if !name.trim().eq_ignore_ascii_case("max-age") {
+                return None;
+            }
+            let value = value.trim();
+            let digits = value.strip_prefix('-').unwrap_or(value);
+            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            if value.starts_with('-') {
+                Some(0)
+            } else {
+                Some(value.parse::<i64>().unwrap_or(i64::MAX))
+            }
+        })
+        .last()
+}
+
 impl Default for ScopeAwareJar {
     fn default() -> Self {
         ScopeAwareJar {
@@ -299,7 +326,11 @@ impl reqwest::cookie::CookieStore for ScopeAwareJar {
             let Ok(parsed) = RawCookie::parse(text.to_string()) else {
                 continue;
             };
-            let expires = parsed.expires_datetime().map(|time| time.unix_timestamp());
+            let expires = match max_age_seconds(text) {
+                Some(max_age) if max_age <= 0 => Some(now),
+                Some(max_age) => Some(now.saturating_add(max_age)),
+                None => parsed.expires_datetime().map(|time| time.unix_timestamp()),
+            };
             let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
             let domain_attr = parsed
                 .domain()
@@ -482,6 +513,45 @@ smartcourse.hust.edu.cn\tFALSE\t/\tTRUE\t1793258235\twebsite_fid\t42
         );
     }
 
+    /// The startup restore client is built from these records. Exam-engine
+    /// sessions on separate hosts must not overwrite one another even when
+    /// both use the `JSESSIONID` name.
+    #[test]
+    fn restored_exam_engine_cookies_stay_on_their_hosts() {
+        let jar = jar_from_records(vec![
+            CookieRecord {
+                domain: "studentexam-api.zhihuishu.com".into(),
+                include_subdomains: false,
+                path: "/".into(),
+                secure: true,
+                expires: 0,
+                name: "JSESSIONID".into(),
+                value: "student-engine".into(),
+            },
+            CookieRecord {
+                domain: "taurusexam-api.zhihuishu.com".into(),
+                include_subdomains: false,
+                path: "/".into(),
+                secure: true,
+                expires: 0,
+                name: "JSESSIONID".into(),
+                value: "taurus-engine".into(),
+            },
+        ])
+        .unwrap();
+
+        let student = Url::parse("https://studentexam-api.zhihuishu.com/exam/list").unwrap();
+        let taurus = Url::parse("https://taurusexam-api.zhihuishu.com/exam/list").unwrap();
+        assert_eq!(
+            jar.cookie_header_for(&student).as_deref(),
+            Some("JSESSIONID=student-engine")
+        );
+        assert_eq!(
+            jar.cookie_header_for(&taurus).as_deref(),
+            Some("JSESSIONID=taurus-engine")
+        );
+    }
+
     /// A WKWebView capture reports the platform's same-name cookie pair with
     /// identical name, domain and path (the dot that would tell the scopes
     /// apart is dropped by the API). The store must still keep both.
@@ -586,5 +656,119 @@ smartcourse.hust.edu.cn\tFALSE\t/\tTRUE\t1793258235\twebsite_fid\t42
             header.contains("route=domain-new") && header.contains("route=old"),
             "only the domain cookie should be replaced, got: {header}"
         );
+    }
+
+    #[test]
+    fn set_cookies_max_age_overrides_expires() {
+        let jar = ScopeAwareJar::default();
+        let url = Url::parse("https://smartcourse.hust.edu.cn/work").unwrap();
+        let update = reqwest::header::HeaderValue::from_str(
+            "session=alive; Path=/; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        )
+        .unwrap();
+        let long_lived = reqwest::header::HeaderValue::from_str(
+            "long-lived=alive; Path=/; Max-Age=9223372036854775807; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        )
+        .unwrap();
+        let mut updates = [&update, &long_lived].into_iter();
+
+        reqwest::cookie::CookieStore::set_cookies(&jar, &mut updates, &url);
+
+        let header = jar.cookie_header_for(&url).unwrap();
+        assert!(header.contains("session=alive"));
+        assert!(header.contains("long-lived=alive"));
+    }
+
+    #[test]
+    fn nonpositive_max_age_deletes_only_the_matching_identity() {
+        let jar = jar_from_records(vec![
+            CookieRecord {
+                domain: "smartcourse.hust.edu.cn".into(),
+                include_subdomains: false,
+                path: "/".into(),
+                secure: false,
+                expires: 0,
+                name: "route".into(),
+                value: "host-only".into(),
+            },
+            CookieRecord {
+                domain: ".smartcourse.hust.edu.cn".into(),
+                include_subdomains: true,
+                path: "/".into(),
+                secure: false,
+                expires: 0,
+                name: "route".into(),
+                value: "domain-root".into(),
+            },
+            CookieRecord {
+                domain: ".smartcourse.hust.edu.cn".into(),
+                include_subdomains: true,
+                path: "/work".into(),
+                secure: false,
+                expires: 0,
+                name: "route".into(),
+                value: "domain-work".into(),
+            },
+        ])
+        .unwrap();
+        let url = Url::parse("https://smartcourse.hust.edu.cn/work/page").unwrap();
+        let remove_domain_root = reqwest::header::HeaderValue::from_str(
+            "route=gone; Domain=smartcourse.hust.edu.cn; Path=/; Max-Age=0; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
+        )
+        .unwrap();
+        reqwest::cookie::CookieStore::set_cookies(
+            &*jar,
+            &mut std::iter::once(&remove_domain_root),
+            &url,
+        );
+
+        let header = jar.cookie_header_for(&url).unwrap();
+        assert!(header.contains("route=host-only"));
+        assert!(header.contains("route=domain-work"));
+        assert!(!header.contains("route=domain-root"));
+
+        let remove_domain_work = reqwest::header::HeaderValue::from_str(
+            "route=gone; Domain=smartcourse.hust.edu.cn; Path=/work; Max-Age=-1; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
+        )
+        .unwrap();
+        reqwest::cookie::CookieStore::set_cookies(
+            &*jar,
+            &mut std::iter::once(&remove_domain_work),
+            &url,
+        );
+
+        assert_eq!(
+            jar.cookie_header_for(&url).as_deref(),
+            Some("route=host-only")
+        );
+    }
+
+    #[test]
+    fn absent_or_malformed_max_age_falls_back_to_expires() {
+        let jar = ScopeAwareJar::default();
+        let url = Url::parse("https://smartcourse.hust.edu.cn/work").unwrap();
+        // Distinct names: same-name cookies of one scope replace each other,
+        // so each fallback case needs its own identity to stay observable.
+        let updates = [
+            reqwest::header::HeaderValue::from_str(
+                "no-max-age=kept; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
+            )
+            .unwrap(),
+            reqwest::header::HeaderValue::from_str(
+                "bad-max-age=kept; Path=/; Max-Age=soon; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
+            )
+            .unwrap(),
+            reqwest::header::HeaderValue::from_str(
+                "bad-max-age-expired=gone; Path=/; Max-Age=soon; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            )
+            .unwrap(),
+        ];
+
+        reqwest::cookie::CookieStore::set_cookies(&jar, &mut updates.iter(), &url);
+
+        let header = jar.cookie_header_for(&url).unwrap();
+        assert!(header.contains("no-max-age=kept"));
+        assert!(header.contains("bad-max-age=kept"));
+        assert!(!header.contains("bad-max-age-expired"));
     }
 }
