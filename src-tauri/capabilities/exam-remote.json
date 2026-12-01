@@ -16,6 +16,7 @@
     "allow-zhs-exam-webview-submitted",
     "allow-zhs-exam-record-ai",
     "allow-zhs-exam-redo-result",
-    "allow-zhs-exam-js-error"
+    "allow-zhs-exam-js-error",
+    "allow-zhs-exam-open-exam-login"
   ]
 }

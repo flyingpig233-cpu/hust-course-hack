@@ -4,8 +4,8 @@
 //! [`SmartCourseClient::complete_document`] and verifies the query parameters
 //! that the H5 card page / PDF viewer would send.
 
+use hust_course_hack::cookie::ScopeAwareJar;
 use hust_course_hack::{DocumentTarget, SmartCourseClient};
-use reqwest::cookie::Jar;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -122,8 +122,9 @@ fn target() -> DocumentTarget {
 async fn completes_document_with_wxcard_jtoken() {
     let (address, captured, server) = spawn_server(2, SETTING_HTML, r#"{"status":true}"#);
     let base = format!("http://{address}/");
-    let client = SmartCourseClient::with_cookie_jar_and_base(Arc::new(Jar::default()), &base)
-        .expect("build client");
+    let client =
+        SmartCourseClient::with_cookie_jar_and_base(Arc::new(ScopeAwareJar::default()), &base)
+            .expect("build client");
 
     let report = client
         .complete_document(&target())
@@ -180,8 +181,9 @@ async fn fails_when_the_card_has_no_matching_jtoken() {
         "{}",
     );
     let base = format!("http://{address}/");
-    let client = SmartCourseClient::with_cookie_jar_and_base(Arc::new(Jar::default()), &base)
-        .expect("build client");
+    let client =
+        SmartCourseClient::with_cookie_jar_and_base(Arc::new(ScopeAwareJar::default()), &base)
+            .expect("build client");
 
     let error = client
         .complete_document(&target())
@@ -201,8 +203,9 @@ async fn surfaces_rejected_document_report() {
         r#"{"status":false,"msg":"document is archived"}"#,
     );
     let base = format!("http://{address}/");
-    let client = SmartCourseClient::with_cookie_jar_and_base(Arc::new(Jar::default()), &base)
-        .expect("build client");
+    let client =
+        SmartCourseClient::with_cookie_jar_and_base(Arc::new(ScopeAwareJar::default()), &base)
+            .expect("build client");
 
     let error = client
         .complete_document(&target())

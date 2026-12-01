@@ -9,6 +9,7 @@ pub mod client;
 pub mod cookie;
 pub mod documents;
 pub mod models;
+pub mod netcheck;
 pub mod parse;
 pub mod playback;
 pub mod submit;
@@ -19,7 +20,7 @@ pub mod zhihuishu;
 pub const REPORT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use answers::{AnswerBank, BankAnswer, DEFAULT_ANSWER_BANK_JSON, normalize_stem};
-pub use client::{CrawlProgress, DEFAULT_BASE_URL, SmartCourseClient, fetch_courses};
+pub use client::{CrawlProgress, DEFAULT_BASE_URL, SmartCourseClient, USER_AGENT, fetch_courses};
 pub use documents::{
     DocumentReport, DocumentTarget, attachment_jtoken, collect_document_targets,
     parse_attachment_setting, parse_document_report,
@@ -28,6 +29,7 @@ pub use models::{
     Card, Chapter, CourseDetail, CourseStats, CourseSummary, FetchOptions, PlaybackEnv, Question,
     QuestionOption, TaskKind, TaskPoint, VideoInfo,
 };
+pub use netcheck::{SystemProxy, can_connect, login_network_problem, system_proxy};
 pub use playback::{
     ReportReply, WatchOptions, WatchSummary, WatchTarget, collect_targets, video_enc, watch_target,
 };

@@ -2,6 +2,7 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "open_login_window",
+            "restore_status",
             "session_info",
             "disconnect",
             "list_courses",
@@ -12,6 +13,9 @@ fn main() {
             "answer_bank_info",
             "cancel_job",
             "save_text_file",
+            "ai_answer_config_get",
+            "ai_answer_config_set",
+            "ai_answer_config_clear",
             "zhs_list_courses",
             "zhs_add_course",
             "zhs_course_detail",

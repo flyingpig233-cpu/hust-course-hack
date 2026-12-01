@@ -4,8 +4,11 @@
 //! the platform, then reads the webview's cookies (including HttpOnly) and
 //! verifies them before adopting the session:
 //!
-//! * HUST — `smartcourse.hust.edu.cn/passport` → HUST unified authentication
-//!   (`pass.hust.edu.cn/cas/login`) → course-list API verification.
+//! * HUST — the portal root `https://smartcourse.hust.edu.cn/`, which runs the
+//!   platform's standard SSO chain (portal → `/sso/login/3rd` → HUST CAS →
+//!   back) and sets the Chaoxing identity cookies on `.hust.edu.cn` that the
+//!   course-list API requires. The old `/passport` entry skips that chain and
+//!   no longer yields a session the API accepts (verified 2026-10-30).
 //! * Zhihuishu (知到) — `onlineweb.zhihuishu.com/onlinestuh5` → Zhihuishu
 //!   passport → `getLoginUserInfo` verification.
 //! * Ulearning (优学院 / U学) — `umooc.ulearning.cn/pc.html#/login` → the
@@ -13,7 +16,9 @@
 //!
 //! The login window uses its own temporary WebView2 data directory so no
 //! platform session is left in the app's main webview profile. The directory is
-//! deleted when the window is destroyed.
+//! deleted when the window is destroyed. (On macOS WKWebView ignores
+//! `data_directory`, so the login window shares the app's default WebKit store
+//! and `close_login_window` clears it instead.)
 
 use crate::state::{
     AppState, HustSession, Platform, Session, SessionClient, SessionInfo, UlSession, ZhsSession,
@@ -23,13 +28,17 @@ use anyhow::{Context, Result, anyhow};
 use hust_course_hack::{
     SmartCourseClient,
     cookie::{CookieRecord, jar_from_records},
-    ulearning::UlearningClient,
-    zhihuishu::{ZhsClient, ZhsCourse, ZhsCourseKind},
+    ulearning::{UlUser, UlearningClient},
+    zhihuishu::{ZhsClient, ZhsCourse, ZhsCourseKind, ZhsUser},
 };
 use std::{
     collections::HashSet,
     path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
@@ -49,7 +58,12 @@ const LOGIN_DIR_PREFIX: &str = "hust-course-hack-login-";
 pub(crate) const WEBVIEW2_EXAM_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,ThirdPartyCookieBlocking";
 
-const HUST_ENTRY: &str = "https://smartcourse.hust.edu.cn/passport";
+// The portal root is the platform's real login entry: it runs the standard
+// SSO chain (root -> /sso/login/3rd -> CAS -> back) which sets the Chaoxing
+// identity cookies (_uid/vc/vc2/vc3/... on .hust.edu.cn) that the course-list
+// API requires. The old /passport entry skips that chain and produces a
+// session the API rejects.
+const HUST_ENTRY: &str = "https://smartcourse.hust.edu.cn/";
 const HUST_HOST: &str = "smartcourse.hust.edu.cn";
 
 const ZHS_ENTRY: &str = "https://onlineweb.zhihuishu.com/onlinestuh5";
@@ -122,8 +136,128 @@ fn login_config(platform: Platform) -> LoginConfig {
     }
 }
 
+/// Debug builds only: open a login window at startup so the login flow can be
+/// exercised without clicking through the UI, and log what the windows show.
+///
+/// `HCH_DEBUG_LOGIN=hust|zhihuishu|ulearning` opens the real entry page;
+/// `HCH_DEBUG_LOGIN=unreachable` opens an address nothing listens on, to
+/// exercise the load-failure banner; any other value only logs.
+#[cfg(debug_assertions)]
+pub(crate) fn debug_open_login_from_env(app: &AppHandle) {
+    let Ok(value) = std::env::var("HCH_DEBUG_LOGIN") else {
+        return;
+    };
+    let platform = match value.as_str() {
+        "hust" => Some(Platform::Hust),
+        "zhihuishu" => Some(Platform::Zhihuishu),
+        "ulearning" => Some(Platform::Ulearning),
+        _ => None,
+    };
+    report_window_states(app);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Let the main window come up first.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        if let Some(platform) = platform {
+            let _ = open_login_window(&app, platform);
+        } else if value == "unreachable" {
+            let entry = Url::parse("http://127.0.0.1:9/").expect("static debug URL");
+            let _ = open_login_window_at(&app, Platform::Hust, entry);
+        }
+    });
+}
+
+#[cfg(debug_assertions)]
+const MAIN_CARD_SCRIPT: &str = r#"(function(){function t(el){return el?el.textContent.replace(/\s+/g,' ').trim():'none';}
+var b=document.querySelector('#login-button');var shell=document.querySelector('.app-shell');
+return 'view='+(shell&&shell.classList.contains('is-disconnected')?'login':'courses')
++' | button='+(b?t(b)+(b.disabled?' (disabled)':''):'none')
++' | error='+t(document.querySelector('.connect-error'))
++' | page='+location.href;})()"#;
+
+#[cfg(debug_assertions)]
+const LOGIN_PAGE_SCRIPT: &str = r#"(function(){var b=document.body;
+return location.href+' | '+document.title+' | text='+((b&&b.innerText)||'').length
++' | '+document.visibilityState
++' | banner='+(document.getElementById('__hch_login_banner')?'yes':'no');})()"#;
+
+#[cfg(debug_assertions)]
+const EXAM_STATE_SCRIPT: &str = r#"(function(){function t(sel){var el=document.querySelector(sel);return el?el.innerText.trim():'';}
+var lines=t('#__zhs_a_log').split('\n').filter(Boolean);
+var attempt=window.__ZHS_ATTEMPT__;
+return location.host+' | status='+t('#__zhs_a_status').replace(/\s+/g,' ').slice(0,200)+' | log='+lines.slice(-2).join(' / ').slice(0,160)+(attempt&&attempt.inspect?' | inspect='+attempt.inspect():'');})()"#;
+
+/// Debug builds only: log what the login window's page and the main window's
+/// login card contain, so a scripted run can verify them without reading
+/// pixels off the screen (an occluded window is not painted).
+#[cfg(debug_assertions)]
+fn report_window_states(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_secs(4));
+            let report = |label: &str, script: &str, absent: &str| {
+                app.get_webview_window(label)
+                    .map(|window| read_page(&window, script))
+                    .unwrap_or_else(|| absent.to_string())
+            };
+            log::info!(
+                "[debug] main window: {} | login window: {} | exam window: {}",
+                report("main", MAIN_CARD_SCRIPT, "(closed)"),
+                report(LOGIN_LABEL, LOGIN_PAGE_SCRIPT, "(none)"),
+                report(
+                    crate::zhs_exam::EXAM_WINDOW_LABEL,
+                    EXAM_STATE_SCRIPT,
+                    "(none)"
+                ),
+            );
+        }
+    });
+}
+
+/// Evaluate `script` in `window` and wait briefly for its string result.
+#[cfg(debug_assertions)]
+fn read_page(window: &tauri::WebviewWindow, script: &str) -> String {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let sent = window.eval_with_callback(script, move |value| {
+        let _ = sender.send(value.trim().trim_matches('"').to_string());
+    });
+    if sent.is_err() {
+        return "(unavailable)".to_string();
+    }
+    receiver
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap_or_else(|_| "(no answer)".to_string())
+}
+
+/// The page the login window for `platform` opens.
+pub(crate) fn login_entry(platform: Platform) -> &'static str {
+    login_config(platform).entry
+}
+
+/// Refuse to open a login window the page cannot load in. The webview follows
+/// the system proxy (unlike the core HTTP clients), so a proxy that is
+/// configured but not running would leave the window blank.
+pub async fn check_login_environment(platform: Platform) -> Result<(), String> {
+    let entry = login_entry(platform).to_string();
+    tauri::async_runtime::spawn_blocking(move || hust_course_hack::login_network_problem(&entry))
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!("login environment check failed: {error}");
+            None
+        })
+        .map_or(Ok(()), Err)
+}
+
 /// Open (or focus) the login window for `platform`.
 pub fn open_login_window(app: &AppHandle, platform: Platform) -> Result<(), String> {
+    let entry =
+        Url::parse(login_entry(platform)).map_err(|error| format!("登录地址无效：{error}"))?;
+    open_login_window_at(app, platform, entry)
+}
+
+/// Open the login window for `platform` starting at `entry`.
+fn open_login_window_at(app: &AppHandle, platform: Platform, entry: Url) -> Result<(), String> {
     let state = app.state::<AppState>();
     if let Some(window) = app.get_webview_window(LOGIN_LABEL) {
         if state.login_platform() == Some(platform) {
@@ -148,16 +282,33 @@ pub fn open_login_window(app: &AppHandle, platform: Platform) -> Result<(), Stri
     state.start_login(platform, data_dir.clone());
     log::info!("opening {} login window", platform.label());
 
-    let entry = Url::parse(config.entry).map_err(|error| format!("登录地址无效：{error}"))?;
+    // Page-load bookkeeping for the load-failure banner; see
+    // `watch_login_page_load`.
+    let committed = Arc::new(AtomicBool::new(false));
+    let committed_for_events = Arc::clone(&committed);
+    let destroyed = Arc::new(AtomicBool::new(false));
+    let destroyed_for_close = Arc::clone(&destroyed);
+
     log::info!("webview2 args: {WEBVIEW2_EXAM_BROWSER_ARGS}");
-    let builder = WebviewWindowBuilder::new(app, LOGIN_LABEL, WebviewUrl::External(entry))
+    let builder = WebviewWindowBuilder::new(app, LOGIN_LABEL, WebviewUrl::External(entry.clone()))
         .title(config.title)
         .inner_size(1000.0, 800.0)
         .min_inner_size(860.0, 620.0)
         .center()
-        .additional_browser_args(WEBVIEW2_EXAM_BROWSER_ARGS)
+        .additional_browser_args(WEBVIEW2_EXAM_BROWSER_ARGS);
+    // The session is created under the adopting client's User-Agent, so the
+    // crawler presents the same one the platform bound the session to.
+    let builder = match platform {
+        Platform::Hust => builder.user_agent(hust_course_hack::USER_AGENT),
+        Platform::Zhihuishu => builder.user_agent(hust_course_hack::zhihuishu::ZHS_USER_AGENT),
+        Platform::Ulearning => {
+            builder.user_agent(hust_course_hack::ulearning::client::UL_USER_AGENT)
+        }
+    };
+    let builder = builder
         .data_directory(data_dir.clone())
         .on_page_load(move |window, payload| {
+            note_page_load(&committed_for_events, payload.event(), payload.url());
             if payload.event() != PageLoadEvent::Finished {
                 return;
             }
@@ -174,7 +325,7 @@ pub fn open_login_window(app: &AppHandle, platform: Platform) -> Result<(), Stri
             let app = window.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = try_finish_login(app, platform).await {
-                    log::debug!("login validation skipped: {error:#}");
+                    log::warn!("login validation failed: {error:#}");
                 }
             });
         });
@@ -195,6 +346,7 @@ pub fn open_login_window(app: &AppHandle, platform: Platform) -> Result<(), Stri
         if !matches!(event, WindowEvent::Destroyed) {
             return;
         }
+        destroyed_for_close.store(true, Ordering::SeqCst);
         let state = app_for_close.state::<AppState>();
         state.finish_login();
         if let Some(dir) = state.take_login_dir() {
@@ -207,8 +359,140 @@ pub fn open_login_window(app: &AppHandle, platform: Platform) -> Result<(), Stri
     });
 
     let _ = window.set_focus();
+    watch_login_page_load(app.clone(), platform, entry, committed, destroyed);
     Ok(())
 }
+
+/// How long the login window may stay without a committed page before it
+/// shows the load-failure banner.
+const LOGIN_LOAD_WATCHDOG: Duration = Duration::from_secs(12);
+/// How often the load watchdog looks at the login window.
+const LOGIN_LOAD_POLL: Duration = Duration::from_secs(2);
+
+fn note_page_load(committed: &AtomicBool, event: PageLoadEvent, url: &Url) {
+    // The empty document every webview starts on reports a load of its own.
+    if url.scheme() == "about" {
+        return;
+    }
+    // `Started` means a real page committed (macOS/Linux) or started loading
+    // (WebView2): the server answered, so the window is not blank.
+    if event == PageLoadEvent::Started {
+        committed.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Show the load-failure banner when the login window never gets a page.
+///
+/// wry reports no load errors, and on macOS a navigation that fails before it
+/// commits reports nothing at all, so an unreachable network only shows up as
+/// a window that stays blank. Once a page has committed there is nothing left
+/// to watch: later navigations keep showing the page they started from.
+fn watch_login_page_load(
+    app: AppHandle,
+    platform: Platform,
+    entry: Url,
+    committed: Arc<AtomicBool>,
+    destroyed: Arc<AtomicBool>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let started = Instant::now();
+        // The current stall is diagnosed and logged once.
+        let mut diagnosed = false;
+        let mut reason: Option<String> = None;
+        loop {
+            tokio::time::sleep(LOGIN_LOAD_POLL).await;
+            if committed.load(Ordering::SeqCst) || destroyed.load(Ordering::SeqCst) {
+                return;
+            }
+            if started.elapsed() < LOGIN_LOAD_WATCHDOG {
+                continue;
+            }
+            if !diagnosed {
+                diagnosed = true;
+                let entry_text = entry.to_string();
+                reason = tauri::async_runtime::spawn_blocking(move || {
+                    hust_course_hack::login_network_problem(&entry_text)
+                })
+                .await
+                .unwrap_or_else(|error| {
+                    log::warn!("login environment check failed: {error}");
+                    None
+                });
+                log::warn!(
+                    "login page for {} did not load within {LOGIN_LOAD_WATCHDOG:?}{}",
+                    platform.label(),
+                    reason
+                        .as_deref()
+                        .map(|reason| format!(": {reason}"))
+                        .unwrap_or_default()
+                );
+            }
+            // A retry that fails before it commits reports nothing, so keep
+            // making sure the banner is there; the script is idempotent.
+            if let Some(window) = app.get_webview_window(LOGIN_LABEL) {
+                show_login_load_banner(&window, &entry, platform.label(), reason.as_deref());
+            }
+        }
+    });
+}
+
+/// Cover the login window with an explanation and a retry button. Injected
+/// into whatever document is there — after a failed navigation that is an
+/// empty page.
+fn show_login_load_banner(
+    window: &tauri::WebviewWindow,
+    entry: &Url,
+    platform_label: &str,
+    reason: Option<&str>,
+) {
+    let lines = [
+        reason.unwrap_or("请检查网络连接；如果开着代理/VPN，请确认它正常运行。"),
+        "处理好后点「重试」，或关闭这个窗口回到主界面重新登录。",
+    ];
+    let title = format!("{platform_label}的登录页面没有加载出来。");
+    let (Ok(title), Ok(lines), Ok(entry)) = (
+        serde_json::to_string(&title),
+        serde_json::to_string(&lines),
+        serde_json::to_string(&entry.to_string()),
+    ) else {
+        return;
+    };
+    let script = format!(
+        r#"(function(){{
+var id='__hch_login_banner';if(document.getElementById(id))return;
+var root=document.documentElement;if(!root)return;
+var overlay=document.createElement('div');overlay.id=id;
+overlay.setAttribute("style","{OVERLAY_STYLE}");
+var card=document.createElement('div');card.setAttribute("style","{CARD_STYLE}");
+var title=document.createElement('div');title.setAttribute("style","{TITLE_STYLE}");
+title.textContent={title};card.appendChild(title);
+{lines}.forEach(function(text){{
+var line=document.createElement('div');line.setAttribute("style","{LINE_STYLE}");
+line.textContent=text;card.appendChild(line);}});
+var retry=document.createElement('button');retry.textContent='重试';
+retry.setAttribute("style","{BUTTON_STYLE}");
+retry.onclick=function(){{
+if(retry.disabled)return;
+retry.disabled=true;retry.textContent='正在重试…';
+// A page that arrives replaces this document; otherwise offer the retry again.
+setTimeout(function(){{retry.disabled=false;retry.textContent='重试';}},6000);
+location.replace({entry});}};
+card.appendChild(retry);overlay.appendChild(card);root.appendChild(overlay);
+}})();"#
+    );
+    let _ = window.eval(script);
+}
+
+const OVERLAY_STYLE: &str = "position:fixed;top:0;left:0;width:100%;height:100%;z-index:2147483647;\
+     display:flex;align-items:center;justify-content:center;background:#f3f4f6;\
+     font:14px/1.7 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;\
+     color:#1f2937;text-align:left";
+const CARD_STYLE: &str = "max-width:520px;margin:16px;padding:24px 28px;background:#fff;\
+     border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.12)";
+const TITLE_STYLE: &str = "font-size:17px;font-weight:600;margin-bottom:8px";
+const LINE_STYLE: &str = "margin:4px 0";
+const BUTTON_STYLE: &str = "margin-top:16px;padding:8px 22px;border:0;border-radius:8px;\
+     background:#2563eb;color:#fff;font-size:14px;cursor:pointer";
 
 /// A page on the platform that can carry a usable session.
 ///
@@ -262,6 +546,13 @@ fn is_platform_page(platform: Platform, url: &Url) -> bool {
     }
 }
 
+/// How many cookie-read + verification rounds a login check runs. Later
+/// rounds pick up cookies that the platform only sets after the landing page
+/// has finished loading (the HUST Chaoxing identity arrives through a
+/// JavaScript-driven SSO hop).
+const LOGIN_CHECK_ATTEMPTS: u32 = 5;
+const LOGIN_CHECK_RETRY_DELAY: Duration = Duration::from_secs(3);
+
 async fn try_finish_login(app: AppHandle, platform: Platform) -> Result<()> {
     let state = app.state::<AppState>();
     if state.platform() == Some(platform) {
@@ -277,26 +568,75 @@ async fn try_finish_login(app: AppHandle, platform: Platform) -> Result<()> {
         .iter()
         .map(|url| Url::parse(url).context("invalid login cookie URL"))
         .collect::<Result<Vec<_>>>()?;
-    let app_for_cookies = app.clone();
-    let cookies =
-        tauri::async_runtime::spawn_blocking(move || read_login_cookies(&app_for_cookies, &urls))
-            .await
-            .map_err(|error| anyhow!("cookie task failed: {error}"))??;
 
-    if cookies.is_empty() {
-        return Ok(());
+    for attempt in 1..=LOGIN_CHECK_ATTEMPTS {
+        let app_for_cookies = app.clone();
+        let urls_for_task = urls.clone();
+        let cookies = tauri::async_runtime::spawn_blocking(move || {
+            read_login_cookies(&app_for_cookies, &urls_for_task)
+        })
+        .await
+        .map_err(|error| anyhow!("cookie task failed: {error}"))??;
+
+        if cookies.is_empty() {
+            log::info!("login check {attempt}: no {} cookies yet", platform.label());
+        } else {
+            log::info!(
+                "login check {attempt}: {} {} cookies",
+                cookies.len(),
+                platform.label()
+            );
+            for record in &cookies {
+                log::debug!(
+                    "login cookie: {} @ {} host_only={} path={} vlen={}",
+                    record.name,
+                    record.domain,
+                    !record.include_subdomains,
+                    record.path,
+                    record.value.len()
+                );
+            }
+            let result = match platform {
+                Platform::Hust => finish_hust_login(&app, &state, cookies).await,
+                Platform::Zhihuishu => finish_zhs_login(&app, &state, cookies).await,
+                Platform::Ulearning => finish_ul_login(&app, &state, cookies).await,
+            };
+            if let Err(error) = result {
+                log::warn!("login check {attempt}: {error:#}");
+            }
+        }
+
+        if state.platform() == Some(platform) {
+            return Ok(());
+        }
+        if attempt < LOGIN_CHECK_ATTEMPTS {
+            tokio::time::sleep(LOGIN_CHECK_RETRY_DELAY).await;
+        }
     }
 
-    match platform {
-        Platform::Hust => finish_hust_login(&app, &state, cookies).await,
-        Platform::Zhihuishu => finish_zhs_login(&app, &state, cookies).await,
-        Platform::Ulearning => finish_ul_login(&app, &state, cookies).await,
+    log::warn!(
+        "login check gave up after {LOGIN_CHECK_ATTEMPTS} attempts: the {} session never \
+         authorized its API",
+        platform.label()
+    );
+
+    // HUST last resort: let the login webview itself visit the course-list
+    // URL. The platform may only establish the fyportal session through a
+    // browser SSO hop; the resulting page load re-triggers the check above.
+    if platform == Platform::Hust
+        && state.begin_login_probe()
+        && let Some(window) = app.get_webview_window(LOGIN_LABEL)
+    {
+        let url = "https://smartcourse.hust.edu.cn/fyportal-smartcourse/fyportal/wfw/courselist/getStudyCourse?sectionId=0";
+        log::warn!("probing the course-list URL in the login webview: {url}");
+        let _ = window.eval(format!("location.href = '{url}'"));
     }
+    Ok(())
 }
 
-/// Read the webview's cookies (including HttpOnly) without crossing the IPC
-/// boundary. Must run on a blocking worker: `cookies_for_url` deadlocks on the
-/// main thread on Windows.
+/// Read the login webview's cookies (including HttpOnly) that a browser would
+/// send to any of `urls`, as cookie records. Must run on a blocking worker:
+/// the cookie APIs deadlock on the main thread on Windows.
 fn read_login_cookies(app: &AppHandle, urls: &[Url]) -> Result<Vec<CookieRecord>> {
     let window = app
         .get_webview_window(LOGIN_LABEL)
@@ -304,39 +644,57 @@ fn read_login_cookies(app: &AppHandle, urls: &[Url]) -> Result<Vec<CookieRecord>
     read_cookies_from_window(&window, urls)
 }
 
-/// Cookies of one webview for every URL, deduplicated by name+value.
-fn read_cookies_from_window(
+/// Cookies of one webview that a browser would send to any of `urls`.
+///
+/// This reads the webview's whole cookie store and domain-matches itself:
+/// `cookies_for_url` on macOS WKWebView only returns cookies whose domain
+/// string equals the URL host exactly, silently dropping parent-domain
+/// cookies such as the HUST Chaoxing identity set on `.hust.edu.cn` (and the
+/// per-engine `JSESSIONID`s the Zhihuishu exam hosts set). WKWebView also
+/// strips the leading dot from dot-domain cookies, so a cookie whose domain
+/// is a proper suffix of a requested host is treated as a domain cookie
+/// (a host-only cookie can never match a different subhost).
+pub(crate) fn read_cookies_from_window(
     window: &tauri::WebviewWindow,
     urls: &[Url],
 ) -> Result<Vec<CookieRecord>> {
+    let hosts = urls
+        .iter()
+        .filter_map(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
+        .collect::<HashSet<_>>();
+
     let mut records = Vec::new();
-    let mut seen = HashSet::new();
-    for url in urls {
-        let cookies = window
-            .cookies_for_url(url.clone())
-            .map_err(|error| anyhow!("{error}"))?;
-        for cookie in cookies {
-            let name = cookie.name().to_string();
-            let value = cookie.value().to_string();
-            // The same cookie is returned for every matching host URL.
-            if !seen.insert((name.clone(), value.clone())) {
-                continue;
-            }
-            records.push(CookieRecord {
-                domain: cookie.domain().unwrap_or_default().to_string(),
-                include_subdomains: cookie
-                    .domain()
-                    .is_some_and(|domain| domain.starts_with('.')),
-                path: cookie.path().unwrap_or("/").to_string(),
-                secure: cookie.secure().unwrap_or(false),
-                expires: cookie
-                    .expires_datetime()
-                    .map(|time| time.unix_timestamp())
-                    .unwrap_or(0),
-                name,
-                value,
-            });
+    for cookie in window.cookies().map_err(|error| anyhow!("{error}"))? {
+        let Some(raw_domain) = cookie.domain() else {
+            continue;
+        };
+        let domain = raw_domain.trim_start_matches('.').to_ascii_lowercase();
+        if domain.is_empty() {
+            continue;
         }
+        // RFC 6265 domain-match against any requested host.
+        let host_matches = hosts.iter().any(|host| {
+            *host == domain
+                || (host.len() > domain.len()
+                    && host.ends_with(&domain)
+                    && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+        });
+        if !host_matches {
+            continue;
+        }
+        records.push(CookieRecord {
+            domain: raw_domain.to_string(),
+            include_subdomains: raw_domain.starts_with('.')
+                || hosts.iter().any(|host| *host != domain),
+            path: cookie.path().unwrap_or("/").to_string(),
+            secure: cookie.secure().unwrap_or(false),
+            expires: cookie
+                .expires_datetime()
+                .map(|time| time.unix_timestamp())
+                .unwrap_or(0),
+            name: cookie.name().to_string(),
+            value: cookie.value().to_string(),
+        });
     }
     Ok(records)
 }
@@ -386,43 +744,209 @@ fn zhs_client_from_records(records: &[CookieRecord]) -> Result<ZhsClient> {
     ZhsClient::with_cookie_jar(jar)
 }
 
-async fn finish_hust_login(
-    app: &AppHandle,
-    state: &AppState,
-    cookies: Vec<CookieRecord>,
-) -> Result<()> {
-    let cookie_count = cookies.len();
-    let jar = jar_from_records(cookies)?;
-    let client = SmartCourseClient::with_cookie_jar(jar)?;
-    let (courses, final_url) = client.list_courses_with_url().await?;
+/// The `Cookie:` header value a browser would send for `cookies`.
+fn cookie_header(cookies: &[CookieRecord]) -> String {
+    cookies
+        .iter()
+        .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Verify captured cookies against `platform` and build the session they
+/// establish. Shared by the login window and by the restore of a remembered
+/// session on the next start.
+///
+/// `Ok(None)` means the platform does not treat the cookies as a logged-in
+/// session (the login is still in progress, or has expired); `Err` means the
+/// check itself could not be completed.
+pub(crate) async fn session_from_cookies(
+    platform: Platform,
+    cookies: &[CookieRecord],
+) -> Result<Option<Session>> {
+    match platform {
+        Platform::Hust => hust_session(cookies).await,
+        Platform::Zhihuishu => {
+            // A remembered session must retain the captured cookie scopes:
+            // the exam engines keep separate same-name JSESSIONID cookies.
+            // The interactive login still uses its browser-header bootstrap
+            // before it warms those engine sessions.
+            let Some((client, user)) = verify_zhihuishu_scoped(cookies).await? else {
+                return Ok(None);
+            };
+            let courses = zhs_courses_best_effort(&client).await;
+            Ok(Some(zhs_session(client, &user, cookies.to_vec(), courses)))
+        }
+        Platform::Ulearning => {
+            let Some((client, user)) = verify_ulearning(cookies).await? else {
+                return Ok(None);
+            };
+            // The course-list endpoint is best effort; a failure must not block
+            // the session. The UI offers the player-URL fallback in that case.
+            let courses = client.list_courses().await.unwrap_or_else(|error| {
+                log::warn!("ulearning course list unavailable: {error:#}");
+                Vec::new()
+            });
+            let name = user.name.trim();
+            let session = Session {
+                info: SessionInfo {
+                    platform: Platform::Ulearning,
+                    cookie_source: if name.is_empty() {
+                        "优学院网页登录".to_string()
+                    } else {
+                        format!("优学院网页登录（{name}）")
+                    },
+                    cookie_count: cookies.len(),
+                },
+                client: SessionClient::Ulearning(UlSession { client, courses }),
+            };
+            Ok(Some(session))
+        }
+    }
+}
+
+async fn hust_session(cookies: &[CookieRecord]) -> Result<Option<Session>> {
+    let client = SmartCourseClient::with_cookie_jar(jar_from_records(cookies.to_vec())?)?;
+    // Fall back to browser-navigation-style headers: the platform's front
+    // gate treats background fetches and navigations differently.
+    let (courses, final_url) = match client.list_courses_with_url().await {
+        Ok(result) => result,
+        Err(error) => {
+            log::warn!(
+                "login check: plain fetch bounced ({error:#}); retrying with navigation headers"
+            );
+            client.list_courses_as_navigation().await?
+        }
+    };
 
     // The course-list endpoint redirects to the public landing page when there
     // is no session; staying on the API path means the request was authorized
     // even if the account has no current courses.
     let authenticated = !courses.is_empty() || final_url.path().contains("getStudyCourse");
-    if !authenticated {
-        return Ok(());
-    }
-
-    if !state.mark_login_succeeded() {
-        return Ok(());
-    }
-
-    let info = SessionInfo {
-        platform: Platform::Hust,
-        cookie_source: "HUST 统一身份认证".to_string(),
-        cookie_count,
-    };
-    log::info!(
-        "login session captured: {cookie_count} cookies, {} courses",
-        courses.len()
-    );
-    state.set_session(Session {
-        info: info.clone(),
+    Ok(authenticated.then(|| Session {
+        info: SessionInfo {
+            platform: Platform::Hust,
+            cookie_source: "HUST 统一身份认证".to_string(),
+            cookie_count: cookies.len(),
+        },
         client: SessionClient::Hust(HustSession { client, courses }),
-    });
+    }))
+}
+
+/// Validate the captured Zhihuishu cookies with `getLoginUserInfo`; `None`
+/// while the login is still in progress.
+async fn verify_zhihuishu(cookies: &[CookieRecord]) -> Result<Option<(ZhsClient, ZhsUser)>> {
+    // `CASLOGC` is written by the Zhihuishu login handler and carries the
+    // user id. Without it the page load is just an intermediate login step.
+    if !cookies.iter().any(|cookie| cookie.name == "CASLOGC") {
+        return Ok(None);
+    }
+    let client = ZhsClient::from_cookie_header(&cookie_header(cookies))?;
+    verify_zhihuishu_client(client).await.map(Some)
+}
+
+/// Verify a remembered Zhihuishu session while keeping each captured cookie
+/// on its original host/domain/path scope for later exam-engine requests.
+async fn verify_zhihuishu_scoped(cookies: &[CookieRecord]) -> Result<Option<(ZhsClient, ZhsUser)>> {
+    if !cookies.iter().any(|cookie| cookie.name == "CASLOGC") {
+        return Ok(None);
+    }
+    let client = zhs_client_from_records(cookies)?;
+    verify_zhihuishu_client(client).await.map(Some)
+}
+
+async fn verify_zhihuishu_client(client: ZhsClient) -> Result<(ZhsClient, ZhsUser)> {
+    let user = client
+        .login_user()
+        .await
+        .context("getLoginUserInfo 校验失败；知到会话可能未建立或加密常量已更新")?;
+    if user.is_teacher {
+        return Err(anyhow!("知到教师账号不支持秒刷，请使用学生账号登录知到"));
+    }
+    Ok((client, user))
+}
+
+/// Validate the captured Ulearning cookies with `GET /user`; `None` while the
+/// login is still in progress.
+async fn verify_ulearning(cookies: &[CookieRecord]) -> Result<Option<(UlearningClient, UlUser)>> {
+    // The session token is the `AUTHORIZATION` cookie; other cookies on the
+    // domain are only supporting data. Without it the page load is just an
+    // intermediate login step.
+    if !cookies
+        .iter()
+        .any(|cookie| cookie.name == hust_course_hack::ulearning::AUTH_COOKIE)
+    {
+        return Ok(None);
+    }
+    let client = UlearningClient::from_cookie_header(&cookie_header(cookies))?;
+    let user = client
+        .validate()
+        .await
+        .context("优学院会话校验失败（GET /user）；请确认已登录学生端")?;
+    Ok(Some((client, user)))
+}
+
+/// The Zhihuishu shared-course list is best effort; a failure must not block
+/// the session.
+async fn zhs_courses_best_effort(client: &ZhsClient) -> Vec<ZhsCourse> {
+    client.list_courses().await.unwrap_or_else(|error| {
+        log::warn!("zhihuishu course list unavailable: {error:#}");
+        Vec::new()
+    })
+}
+
+fn zhs_session(
+    client: ZhsClient,
+    user: &ZhsUser,
+    cookies: Vec<CookieRecord>,
+    courses: Vec<ZhsCourse>,
+) -> Session {
+    let real_name = user.real_name.trim();
+    Session {
+        info: SessionInfo {
+            platform: Platform::Zhihuishu,
+            cookie_source: if real_name.is_empty() {
+                "知到网页登录".to_string()
+            } else {
+                format!("知到网页登录（{real_name}）")
+            },
+            cookie_count: cookies.len(),
+        },
+        client: SessionClient::Zhihuishu(ZhsSession {
+            client,
+            courses,
+            cookies,
+        }),
+    }
+}
+
+/// Adopt a session the login window just verified: announce it, remember it
+/// for the next start and close the login window.
+fn adopt_login(app: &AppHandle, state: &AppState, session: Session, cookies: &[CookieRecord]) {
+    if !state.mark_login_succeeded() {
+        return;
+    }
+    let info = session.info.clone();
+    log::info!(
+        "login session captured: {} ({} cookies)",
+        info.cookie_source,
+        info.cookie_count
+    );
+    crate::session::remember(app, info.platform, cookies);
+    state.set_session(session);
     let _ = app.emit("session-changed", info);
     close_login_window(app);
+}
+
+async fn finish_hust_login(
+    app: &AppHandle,
+    state: &AppState,
+    cookies: Vec<CookieRecord>,
+) -> Result<()> {
+    let Some(session) = session_from_cookies(Platform::Hust, &cookies).await? else {
+        return Ok(());
+    };
+    adopt_login(app, state, session, &cookies);
     Ok(())
 }
 
@@ -698,27 +1222,10 @@ async fn finish_zhs_login(
     state: &AppState,
     cookies: Vec<CookieRecord>,
 ) -> Result<()> {
-    // `CASLOGC` is written by the Zhihuishu login handler and carries the
-    // user id. Without it the page load is just an intermediate login step.
-    if !cookies.iter().any(|cookie| cookie.name == "CASLOGC") {
+    let Some((mut client, mut user)) = verify_zhihuishu(&cookies).await? else {
         return Ok(());
-    }
-
+    };
     let base_cookies = zhs_session_cookies(cookies.clone());
-    let header = base_cookies
-        .iter()
-        .map(|cookie| format!("{}={}", cookie.name, cookie.value))
-        .collect::<Vec<_>>()
-        .join("; ");
-    let mut client = ZhsClient::from_cookie_header(&header)?;
-    let mut user = client
-        .login_user()
-        .await
-        .context("getLoginUserInfo 校验失败；知到会话可能未建立或加密常量已更新")?;
-
-    if user.is_teacher {
-        return Err(anyhow!("知到教师账号不支持秒刷，请使用学生账号登录知到"));
-    }
 
     let login_started = std::time::Instant::now();
     exam_log(app, "login: zhihuishu session validated; starting exam SSO");
@@ -785,48 +1292,13 @@ async fn finish_zhs_login(
     }
 
     if courses.is_empty() {
-        courses = match client.list_courses().await {
-            Ok(courses) => courses,
-            Err(error) => {
-                log::warn!("zhihuishu course list unavailable after login: {error:#}");
-                Vec::new()
-            }
-        };
+        courses = zhs_courses_best_effort(&client).await;
     }
     // Readiness is only the authenticated-content signal from the login phase;
     // cookie presence is never used as a fallback (it produced false positives).
     state.set_zhs_exam_sso_ready(sso_ready);
-    if !state.mark_login_succeeded() {
-        return Ok(());
-    }
-
-    let real_name = user.real_name.trim();
-    let info = SessionInfo {
-        platform: Platform::Zhihuishu,
-        cookie_source: if real_name.is_empty() {
-            "知到网页登录".to_string()
-        } else {
-            format!("知到网页登录（{real_name}）")
-        },
-        cookie_count: session_cookies.len(),
-    };
-    log::info!(
-        "zhihuishu session captured: {} cookies, {} courses",
-        session_cookies.len(),
-        courses.len()
-    );
-    state.set_session(Session {
-        info: info.clone(),
-        client: SessionClient::Zhihuishu(ZhsSession {
-            client,
-            courses,
-            cookies: session_cookies,
-        }),
-    });
-    let _ = app.emit("session-changed", info);
-    // The login profile is temporary per AGENTS.md; exam windows use their own
-    // persistent app-data profile instead.
-    close_login_window(app);
+    let session = zhs_session(client, &user, session_cookies.clone(), courses);
+    adopt_login(app, state, session, &session_cookies);
     Ok(())
 }
 async fn finish_ul_login(
@@ -834,62 +1306,10 @@ async fn finish_ul_login(
     state: &AppState,
     cookies: Vec<CookieRecord>,
 ) -> Result<()> {
-    // The session token is the `AUTHORIZATION` cookie; other cookies on the
-    // domain are only supporting data. Without it the page load is just an
-    // intermediate login step.
-    if !cookies
-        .iter()
-        .any(|cookie| cookie.name == hust_course_hack::ulearning::AUTH_COOKIE)
-    {
+    let Some(session) = session_from_cookies(Platform::Ulearning, &cookies).await? else {
         return Ok(());
-    }
-
-    let header = cookies
-        .iter()
-        .map(|cookie| format!("{}={}", cookie.name, cookie.value))
-        .collect::<Vec<_>>()
-        .join("; ");
-    let client = UlearningClient::from_cookie_header(&header)?;
-    let user = client
-        .validate()
-        .await
-        .context("优学院会话校验失败（GET /user）；请确认已登录学生端")?;
-
-    // The course-list endpoint is best effort; a failure must not block the
-    // session. The UI offers the player-URL fallback in that case.
-    let courses = match client.list_courses().await {
-        Ok(courses) => courses,
-        Err(error) => {
-            log::warn!("ulearning course list unavailable after login: {error:#}");
-            Vec::new()
-        }
     };
-
-    if !state.mark_login_succeeded() {
-        return Ok(());
-    }
-
-    let name = user.name.trim();
-    let info = SessionInfo {
-        platform: Platform::Ulearning,
-        cookie_source: if name.is_empty() {
-            "优学院网页登录".to_string()
-        } else {
-            format!("优学院网页登录（{name}）")
-        },
-        cookie_count: cookies.len(),
-    };
-    log::info!(
-        "ulearning session captured: {} cookies, {} courses",
-        cookies.len(),
-        courses.len()
-    );
-    state.set_session(Session {
-        info: info.clone(),
-        client: SessionClient::Ulearning(UlSession { client, courses }),
-    });
-    let _ = app.emit("session-changed", info);
-    close_login_window(app);
+    adopt_login(app, state, session, &cookies);
     Ok(())
 }
 

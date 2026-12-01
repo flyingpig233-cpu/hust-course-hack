@@ -150,7 +150,15 @@ pub async fn open_login_window(
     // Must be async: creating a WebView2 window blocks until the main event
     // loop creates the webview. A synchronous command runs on the main thread
     // and would deadlock there, leaving the login window blank and unresponsive.
-    crate::login::open_login_window(&app, platform.unwrap_or_default())
+    let platform = platform.unwrap_or_default();
+    crate::login::check_login_environment(platform).await?;
+    crate::login::open_login_window(&app, platform)
+}
+
+/// State of the login remembered from an earlier run.
+#[tauri::command]
+pub fn restore_status(app: AppHandle) -> crate::session::RestoreStatus {
+    crate::session::restore_status(&app)
 }
 
 #[tauri::command]
@@ -159,9 +167,11 @@ pub fn session_info(state: State<'_, AppState>) -> Option<SessionInfo> {
 }
 
 #[tauri::command]
-pub fn disconnect(state: State<'_, AppState>) {
+pub fn disconnect(app: AppHandle, state: State<'_, AppState>) {
     state.clear_session();
     state.set_zhs_exam_sso_ready(false);
+    // Disconnecting logs out for good: the next start has to ask again.
+    crate::session::forget(&app);
 }
 
 #[tauri::command]

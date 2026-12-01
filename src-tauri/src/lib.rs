@@ -1,8 +1,10 @@
 //! Tauri shell around the `hust-course-hack` crawler core.
 
+mod ai_config;
 mod commands;
 mod events;
 mod login;
+mod session;
 mod state;
 mod ulearning;
 mod zhihuishu;
@@ -18,12 +20,19 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .setup(|_app| {
+        .setup(|app| {
             login::cleanup_stale_login_dirs();
+            // Re-establish a remembered login while the UI starts up.
+            tauri::async_runtime::spawn(session::restore(app.handle().clone()));
+            #[cfg(debug_assertions)]
+            login::debug_open_login_from_env(app.handle());
+            #[cfg(debug_assertions)]
+            zhs_exam::debug_open_exam_from_env(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::open_login_window,
+            commands::restore_status,
             commands::session_info,
             commands::disconnect,
             commands::list_courses,
@@ -34,6 +43,9 @@ pub fn run() {
             commands::answer_bank_info,
             commands::cancel_job,
             commands::save_text_file,
+            ai_config::ai_answer_config_get,
+            ai_config::ai_answer_config_set,
+            ai_config::ai_answer_config_clear,
             zhihuishu::zhs_list_courses,
             zhihuishu::zhs_add_course,
             zhihuishu::zhs_course_detail,

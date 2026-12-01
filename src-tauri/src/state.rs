@@ -107,6 +107,9 @@ pub struct AppState {
     login_succeeded: AtomicBool,
     /// Platform of the login window that is currently open.
     login_platform: RwLock<Option<Platform>>,
+    /// The failed-check course-list navigation probe already ran for this
+    /// login window; do not navigate the window more than once.
+    login_probe_sent: AtomicBool,
     /// Temporary WebView2 profile used by the login window.
     login_dir: RwLock<Option<PathBuf>>,
     /// The exam cookie warm-up already ran in this login attempt (prevents
@@ -116,9 +119,38 @@ pub struct AppState {
     /// (real homework names/actions, stable URL). Exam/redo windows are only
     /// opened when this is true.
     zhs_exam_sso_ready: AtomicBool,
+    /// The startup restore of a remembered login has ended, whether or not it
+    /// found a session. Until then the UI waits instead of showing the login.
+    restore_finished: AtomicBool,
+    /// Why the startup restore found no session, for a UI that asks after it
+    /// ended (its failure event may have been sent before the UI listened).
+    restore_failure: RwLock<Option<String>>,
 }
 
 impl AppState {
+    /// Whether the startup restore of a remembered login has ended.
+    pub fn restore_finished(&self) -> bool {
+        self.restore_finished.load(Ordering::SeqCst)
+    }
+
+    pub fn finish_restore(&self) {
+        self.restore_finished.store(true, Ordering::SeqCst);
+    }
+
+    pub fn set_restore_failure(&self, message: &str) {
+        *self
+            .restore_failure
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message.to_string());
+    }
+
+    pub fn restore_failure(&self) -> Option<String> {
+        self.restore_failure
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn set_session(&self, session: Session) {
         *self.write_session() = Some(session);
     }
@@ -355,6 +387,7 @@ impl AppState {
         self.zhs_exam_warmup.store(false, Ordering::SeqCst);
         self.zhs_exam_sso_ready.store(false, Ordering::SeqCst);
         *self.write_login_platform() = Some(platform);
+        self.login_probe_sent.store(false, Ordering::SeqCst);
         *self.write_login_dir() = Some(data_dir);
     }
 
@@ -381,6 +414,12 @@ impl AppState {
     /// Returns `true` for the first successful validation only.
     pub fn mark_login_succeeded(&self) -> bool {
         !self.login_succeeded.swap(true, Ordering::SeqCst)
+    }
+
+    /// Returns `true` the first time the course-list navigation probe is
+    /// requested for this login window.
+    pub fn begin_login_probe(&self) -> bool {
+        !self.login_probe_sent.swap(true, Ordering::SeqCst)
     }
 
     pub fn finish_login(&self) {

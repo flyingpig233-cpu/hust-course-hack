@@ -3,6 +3,7 @@ import type { ToastTone } from "../dom";
 import { errorText, esc, openModal, qs } from "../dom";
 import { icon } from "../icons";
 import type {
+  AiAnswerConfig,
   ZhsAiEntry,
   ZhsBankInfo,
   ZhsExamList,
@@ -21,7 +22,7 @@ export interface ZhsExamModalOptions {
 }
 
 type Tab = "pending" | "submitted";
-type View = "list" | "paper" | "import" | "bank";
+type View = "list" | "paper" | "import" | "bank" | "model";
 
 /**
  * Maintainer escape hatch: 「采集 AI解析」 and 「手动导入」 populate the answer
@@ -31,6 +32,26 @@ type View = "list" | "paper" | "import" | "bank";
  * 网页作答/网页重做.
  */
 const MAINTAINER_MODE = /^#\/?dev$/.test(window.location.hash);
+
+/**
+ * Buttons that fill in common OpenAI-compatible endpoints. They only type
+ * the values; the service's own console is the authority on both.
+ */
+const MODEL_PRESETS: Record<
+  string,
+  { label: string; baseUrl: string; model: string }
+> = {
+  zhipu: {
+    label: "智谱 GLM",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4-flash",
+  },
+  deepseek: {
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+  },
+};
 
 /**
  * Platform state codes observed on the real account (2026-11):
@@ -134,6 +155,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
         <div class="exam-toolbar-actions">
           <button class="btn btn-sm btn-ghost" data-action="exam-login">${icon("shield", 13)} 登录考试系统</button>
           <button class="btn btn-sm btn-ghost" data-action="bank">${icon("document", 13)} 题库统计</button>
+          <button class="btn btn-sm btn-ghost" data-action="model" title="答案库里没有答案的题交给大模型分析作答（需要你自己的 API Key）">${icon("spark", 13)} 大模型分析</button>
           <button class="btn btn-sm btn-ghost" data-action="refresh">${icon("refresh", 13)} 刷新</button>
         </div>
       </div>
@@ -154,6 +176,9 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
   const bankButton = content.querySelector<HTMLButtonElement>(
     "[data-action='bank']",
   );
+  const modelButton = content.querySelector<HTMLButtonElement>(
+    "[data-action='model']",
+  );
   const refreshButton = content.querySelector<HTMLButtonElement>(
     "[data-action='refresh']",
   );
@@ -168,6 +193,8 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
   let paper: ZhsExamPaper | null = null;
   let paperTitle = "";
   let bank: ZhsBankInfo | null = null;
+  let modelConfig: AiAnswerConfig | null = null;
+  let clearArmed = false;
   let importing: ZhsHomework | null = null;
   let busy = false;
   let closed = false;
@@ -243,6 +270,15 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
     button.addEventListener("click", () => setTab(button.dataset.tab as Tab));
   }
   bankButton?.addEventListener("click", () => void loadBank());
+  modelButton?.addEventListener("click", () => void openModelSettings());
+  // Only to label the button; the settings page loads it again when opened.
+  void api
+    .aiAnswerConfigGet()
+    .then((config) => {
+      modelConfig = config;
+      updateModelButton();
+    })
+    .catch(() => undefined);
   refreshButton?.addEventListener("click", () => void loadList(true));
   examLoginButton?.addEventListener("click", () => void openExamLogin());
 
@@ -342,13 +378,15 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
   ): Promise<void> {
     const ok =
       !askConfirm ||
-      window.confirm(
+      // The dialog plugin replaces `window.confirm` with an async function,
+      // so its answer has to be awaited: a bare promise is always truthy.
+      (await window.confirm(
       `打开网页作答窗口：${homework.name}\n\n` +
-        `1. 窗口会加载平台「作答」页；若出现滑块/安全验证（网易易盾），请先在窗口内手动完成（只此一次，自动继续）。\n` +
-        `2. 完成后脚本会读取题目并向本地答案库请求计划，窗口内显示「已解析 X/Y 题」和未解析列表。\n` +
-        `3. 计划完整：点「开始自动作答（全解析）」严格提交；计划不完整：点红色「容错试做」（未解析题任选首项，会得低分）先提交，之后在「已提交」点「网页重做」重新提交。\n\n` +
+        `1. 窗口会加载平台「作答」页；若平台弹出滑块/安全验证，请先在窗口内手动完成（通过后自动继续）。\n` +
+        `2. 作答页一次显示一题：脚本先为当前这道题匹配答案库，点「自动作答并提交」后逐题匹配、作答并翻页，最后提交。\n` +
+        `3. 严格作答遇到答案库里没有的题会停下（不提交），此时可点红色「容错试做」从这道题继续（这些题任选首项，会得低分），之后可在「已提交」点「网页重做」重新提交。\n\n` +
         `真实提交可能消耗一次尝试机会。确认打开窗口？`,
-      );
+      ));
     if (!ok) return;
     try {
       await api.zhsExamOpenAttemptWindow(
@@ -376,7 +414,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
       notify("平台显示剩余重做次数为 0，无法申请重做。", "info");
       return;
     }
-    const ok = window.confirm(
+    const ok = await window.confirm(
       `申请重做：${homework.name}\n\n` +
         `会打开考试列表窗口，自动切到「已提交」并点击「申请重做」→「确定」。\n` +
         `成功后自动刷新列表并打开作答窗口（窗口内仍需手动完成滑块/安全验证）。\n` +
@@ -404,7 +442,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
     }
   }
   async function openHarvest(homework: ZhsHomework): Promise<void> {
-    const ok = window.confirm(
+    const ok = await window.confirm(
       `打开 AI解析采集窗口？\n\n` +
         `窗口会加载「查看已提交试卷」页，逐个点击「AI解析」并收集解析文本写入本地答案库；\n` +
         `不会提交试卷、不会作答。采集需要几分钟，请保持窗口打开。`,
@@ -489,6 +527,7 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
     if (view === "list") renderList();
     else if (view === "paper") renderPaper();
     else if (view === "bank") renderBank();
+    else if (view === "model") renderModel();
     else renderImport();
   }
 
@@ -806,6 +845,155 @@ export function openZhsExamModal(options: ZhsExamModalOptions): void {
         render();
       }
     };
+  }
+
+  // ---- large language model (opt-in) --------------------------------------
+
+  function updateModelButton(): void {
+    if (!modelButton) return;
+    modelButton.innerHTML = `${icon("spark", 13)} 大模型分析${
+      modelConfig?.enabled ? "（已开启）" : ""
+    }`;
+  }
+
+  async function openModelSettings(): Promise<void> {
+    view = "model";
+    clearArmed = false;
+    render();
+    if (modelConfig) return;
+    try {
+      modelConfig = await api.aiAnswerConfigGet();
+    } catch (error) {
+      notify("读取大模型设置失败：" + errorText(error), "error");
+      return;
+    }
+    updateModelButton();
+    if (view === "model") render();
+  }
+
+  function renderModel(): void {
+    const config = modelConfig;
+    const head = `
+      <div class="exam-view-head">
+        <button class="btn btn-sm btn-ghost" data-back>${icon("chevron", 13)} 返回列表</button>
+        <div class="exam-view-title">大模型分析</div>
+      </div>`;
+    if (!config) {
+      body.innerHTML = `${head}<div class="exam-loading"><span class="spinner spinner-sm"></span> 正在读取设置…</div>`;
+      body.onclick = (event) => {
+        if ((event.target as HTMLElement).closest("[data-back]")) {
+          view = "list";
+          render();
+        }
+      };
+      return;
+    }
+    const presets = Object.entries(MODEL_PRESETS)
+      .map(
+        ([key, preset]) =>
+          `<button class="btn btn-sm btn-ghost" data-preset="${key}">${preset.label}</button>`,
+      )
+      .join("");
+    body.innerHTML = `
+      ${head}
+      <p class="exam-hint">
+        默认情况下，答案库里没有答案的题只能「容错试做」任选首项。开启后，这些题会先交给大模型分析出答案，再照着作答。
+        题目和选项会发送到下面填写的接口；API Key 只保存在本机，不会显示，也不会写进日志。
+        模型也可能答错：开始前会再确认一次，给不出明确答案的题会停下、不提交。
+      </p>
+      <div class="exam-model-form">
+        <div class="exam-model-presets"><span>常用接口：</span>${presets}</div>
+        <label>接口地址（OpenAI 兼容，以 https:// 开头）
+          <input id="exam-model-base" type="text" spellcheck="false" autocomplete="off"
+            placeholder="https://open.bigmodel.cn/api/paas/v4" value="${esc(config.baseUrl)}" />
+        </label>
+        <label>模型名
+          <input id="exam-model-name" type="text" spellcheck="false" autocomplete="off"
+            placeholder="glm-4-flash" value="${esc(config.model)}" />
+        </label>
+        <label>API Key${config.hasKey ? "（已保存；留空则不变更）" : ""}
+          <input id="exam-model-key" type="password" spellcheck="false" autocomplete="off"
+            placeholder="${config.hasKey ? "••••••••" : "粘贴你的 API Key"}" />
+        </label>
+        <label class="check"><input id="exam-model-enabled" type="checkbox" ${
+          config.enabled ? "checked" : ""
+        } /> 作答时使用大模型分析</label>
+        <div class="exam-model-actions">
+          <button class="btn btn-primary" data-save>${icon("save", 14)} 保存</button>
+          ${
+            config.hasKey
+              ? `<button class="btn btn-ghost" data-clear>${
+                  clearArmed ? "再点一次，确认清除" : "清除 Key 和设置"
+                }</button>`
+              : ""
+          }
+        </div>
+        <p class="exam-hint">接口地址和模型名以服务商控制台为准，上面的按钮只是填入常见值。</p>
+      </div>`;
+    body.onclick = (event) => {
+      const target = event.target as HTMLElement;
+      if (target.closest("[data-back]")) {
+        view = "list";
+        render();
+        return;
+      }
+      const preset = target.closest<HTMLElement>("[data-preset]");
+      if (preset) {
+        const fill = MODEL_PRESETS[preset.dataset.preset ?? ""];
+        if (fill) {
+          const base = qs<HTMLInputElement>("#exam-model-base", body);
+          const name = qs<HTMLInputElement>("#exam-model-name", body);
+          if (base) base.value = fill.baseUrl;
+          if (name) name.value = fill.model;
+        }
+        return;
+      }
+      if (target.closest("[data-save]")) void saveModel();
+      else if (target.closest("[data-clear]")) {
+        if (!clearArmed) {
+          clearArmed = true;
+          render();
+          return;
+        }
+        void clearModel();
+      }
+    };
+  }
+
+  async function saveModel(): Promise<void> {
+    const baseUrl = qs<HTMLInputElement>("#exam-model-base", body)?.value ?? "";
+    const model = qs<HTMLInputElement>("#exam-model-name", body)?.value ?? "";
+    const apiKey = qs<HTMLInputElement>("#exam-model-key", body)?.value.trim() ?? "";
+    const enabled = qs<HTMLInputElement>("#exam-model-enabled", body)?.checked ?? false;
+    const saveButton = body.querySelector<HTMLButtonElement>("[data-save]");
+    if (saveButton) saveButton.disabled = true;
+    try {
+      modelConfig = await api.aiAnswerConfigSet(baseUrl, model, apiKey || null, enabled);
+      updateModelButton();
+      render();
+      options.onToast(
+        modelConfig.enabled
+          ? "大模型分析已开启：答案库里没有的题会交给它作答"
+          : "已保存；大模型分析未开启",
+        "success",
+      );
+    } catch (error) {
+      notify("保存失败：" + errorText(error), "error");
+    } finally {
+      if (saveButton) saveButton.disabled = false;
+    }
+  }
+
+  async function clearModel(): Promise<void> {
+    try {
+      modelConfig = await api.aiAnswerConfigClear();
+      clearArmed = false;
+      updateModelButton();
+      render();
+      options.onToast("已清除大模型设置和 API Key", "info");
+    } catch (error) {
+      notify("清除失败：" + errorText(error), "error");
+    }
   }
 
   function renderImport(): void {

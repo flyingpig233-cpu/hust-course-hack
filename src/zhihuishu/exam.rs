@@ -669,19 +669,11 @@ fn normalize_stem_text(text: &str) -> String {
 
 /// Whether an error is the platform's anti-cheat / slider-verification prompt.
 fn needs_human_verification(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause
-            .downcast_ref::<super::ZhsError>()
-            .is_some_and(|error| {
-                error.code == -12
-                    || error.message.contains("滑块")
-                    || error.message.contains("验证")
-            })
-    })
+    super::needs_human_verification(error)
 }
 
 /// Strip HTML tags (`<p>`, `<br/>`, `<span style=…>`) from exam stems/options.
-fn strip_html_tags(text: &str) -> String {
+pub(super) fn strip_html_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_tag = false;
     for ch in text.chars() {

@@ -26,7 +26,6 @@ use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
 use reqwest::{
     Client,
-    cookie::{CookieStore, Jar},
     header::{ACCEPT, ACCEPT_LANGUAGE, REFERER},
 };
 use serde_json::Value;
@@ -34,8 +33,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 use url::Url;
 
 pub const DEFAULT_BASE_URL: &str = "https://smartcourse.hust.edu.cn/";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-                          (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                              (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const COURSE_LIST_REFERER: &str =
     "https://smartcourse.hust.edu.cn/fyportal-smartcourse/wfw/courselist/course3";
 
@@ -52,22 +51,56 @@ pub struct CrawlProgress {
 pub struct SmartCourseClient {
     http: Client,
     base: Url,
-    jar: Arc<Jar>,
+    jar: Arc<crate::cookie::ScopeAwareJar>,
 }
 
 impl SmartCourseClient {
     /// Build a client from an already populated cookie jar.
-    pub fn with_cookie_jar(jar: Arc<Jar>) -> Result<Self> {
+    pub fn with_cookie_jar(jar: Arc<crate::cookie::ScopeAwareJar>) -> Result<Self> {
         Self::with_cookie_jar_and_base(jar, DEFAULT_BASE_URL)
     }
 
-    pub fn with_cookie_jar_and_base(jar: Arc<Jar>, base: &str) -> Result<Self> {
+    pub fn with_cookie_jar_and_base(
+        jar: Arc<crate::cookie::ScopeAwareJar>,
+        base: &str,
+    ) -> Result<Self> {
+        Self::with_cookie_jar_and_base_and_user_agent(jar, base, USER_AGENT)
+    }
+
+    /// Build a client that presents a custom User-Agent. The login webview
+    /// creates the platform session under its own engine's UA, so callers
+    /// that adopt a webview session may need to present a matching UA.
+    pub fn with_cookie_jar_and_base_and_user_agent(
+        jar: Arc<crate::cookie::ScopeAwareJar>,
+        base: &str,
+        user_agent: &str,
+    ) -> Result<Self> {
         let base = Url::parse(base).context("invalid base URL")?;
         let http = Client::builder()
             .cookie_provider(Arc::clone(&jar))
-            .user_agent(USER_AGENT)
+            .user_agent(user_agent)
             .timeout(Duration::from_secs(40))
-            .redirect(reqwest::redirect::Policy::limited(12))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                // Log the hop host+path only: query strings can carry tokens.
+                let from = attempt
+                    .previous()
+                    .last()
+                    .map(|url| (url.host_str().unwrap_or(""), url.path()))
+                    .unwrap_or(("", ""));
+                let to = attempt.url();
+                log::info!(
+                    "http redirect: {}{} -> {}{}",
+                    from.0,
+                    from.1,
+                    to.host_str().unwrap_or(""),
+                    to.path()
+                );
+                if attempt.previous().len() > 12 {
+                    attempt.error("too many redirects")
+                } else {
+                    attempt.follow()
+                }
+            }))
             .default_headers({
                 let mut headers = reqwest::header::HeaderMap::new();
                 headers.insert(
@@ -106,9 +139,8 @@ impl SmartCourseClient {
     /// Read a cookie value from the jar, used as a fallback for ids that the
     /// cards page does not always expose.
     pub fn cookie_value(&self, name: &str) -> Option<String> {
-        let header = self.jar.cookies(&self.base)?;
-        let text = header.to_str().ok()?;
-        text.split(';').find_map(|part| {
+        let header = self.jar.cookie_header_for(&self.base)?;
+        header.split(';').find_map(|part| {
             let (key, value) = part.trim().split_once('=')?;
             (key == name).then(|| value.to_string())
         })
@@ -130,7 +162,31 @@ impl SmartCourseClient {
             &[("sectionId", "0")],
         );
         let (html, final_url) = self.get_text(&url, Some(COURSE_LIST_REFERER)).await?;
-        let courses = parse::parse_course_list(&html, &self.base)?;
+        let courses = parse::parse_course_list(&html, &self.base)
+            .with_context(|| format!("course list request ended up at {final_url}"))?;
+        Ok((courses, final_url))
+    }
+
+    /// Course list fetched with browser-navigation-like headers: no Referer
+    /// plus the `Sec-Fetch-*` set a direct address-bar navigation sends.
+    /// The platform's front gate treats background fetches and navigations
+    /// differently, so this is the fallback when the plain fetch is bounced
+    /// to the login page with identical cookies.
+    pub async fn list_courses_as_navigation(&self) -> Result<(Vec<CourseSummary>, Url)> {
+        let url = self.endpoint(
+            "fyportal-smartcourse/fyportal/wfw/courselist/getStudyCourse",
+            &[("sectionId", "0")],
+        );
+        let headers = [
+            ("Sec-Fetch-Dest", "document"),
+            ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Site", "none"),
+            ("Sec-Fetch-User", "?1"),
+            ("Upgrade-Insecure-Requests", "1"),
+        ];
+        let (html, final_url) = self.get_text_with_headers(&url, None, &headers).await?;
+        let courses = parse::parse_course_list(&html, &self.base)
+            .with_context(|| format!("course list request ended up at {final_url}"))?;
         Ok((courses, final_url))
     }
 

@@ -1,6 +1,12 @@
 import "./styles.css";
 import "./material-theme.css";
-import { api, onJobProgress, onLoginClosed, onSessionChanged } from "./api";
+import {
+  api,
+  onJobProgress,
+  onLoginClosed,
+  onSessionChanged,
+  onSessionRestoreFailed,
+} from "./api";
 import { errorText, qs, toast } from "./dom";
 import { isTauri } from "./env";
 import { initTitlebar } from "./titlebar";
@@ -12,6 +18,7 @@ import type {
   CourseSummary,
   CrawlOptions,
   Platform,
+  RestoreStatus,
   SessionInfo,
   UlCheck,
   UlCourse,
@@ -135,6 +142,9 @@ const store = {
   },
 };
 
+/** Fallback for a restore of the remembered login that never reports back. */
+let restoreTimer: number | undefined;
+
 const sidebar = createSidebar(qs<HTMLElement>("#sidebar"), {
   onSelect: (courseId) => void selectCourse(courseId),
   onRefreshCourses: () => void refreshCourses(),
@@ -221,6 +231,15 @@ function showHome(): void {
   });
 }
 
+/** The connect screen is waiting on the backend and must not start a login. */
+function loginPending(): boolean {
+  return (
+    store.loginStatus === "opening" ||
+    store.loginStatus === "waiting" ||
+    store.loginStatus === "restoring"
+  );
+}
+
 function showConnect(): void {
   store.hust.selectedId = null;
   store.zhs.selectedId = null;
@@ -231,7 +250,7 @@ function showConnect(): void {
     status: store.loginStatus,
     error: store.loginError,
     onPlatformChange: (platform) => {
-      if (store.loginStatus === "opening" || store.loginStatus === "waiting") {
+      if (loginPending()) {
         return;
       }
       store.platform = platform;
@@ -244,11 +263,19 @@ function showConnect(): void {
 }
 
 /** Adopt a session established by the login window (or restored on boot). */
-async function activateSession(info: SessionInfo, announce: boolean): Promise<void> {
+async function activateSession(
+  info: SessionInfo,
+  announce: boolean,
+  restored = false,
+): Promise<void> {
   store.session = info;
   store.platform = info.platform;
   store.loginStatus = "idle";
   store.loginError = null;
+  window.clearTimeout(restoreTimer);
+  const connected = restored
+    ? "已恢复上次的登录"
+    : platformMeta(info.platform).connectedToast;
 
   if (info.platform === "hust") {
     store.hust.selectedId = null;
@@ -261,7 +288,7 @@ async function activateSession(info: SessionInfo, announce: boolean): Promise<vo
     }
     updateSidebar();
     showHome();
-    if (announce) toast(platformMeta(info.platform).connectedToast, "success");
+    if (announce) toast(connected, "success");
     return;
   }
 
@@ -278,7 +305,7 @@ async function activateSession(info: SessionInfo, announce: boolean): Promise<vo
     await loadUlCourseList();
     updateSidebar();
     showHome();
-    if (announce) toast(platformMeta(info.platform).connectedToast, "success");
+    if (announce) toast(connected, "success");
     return;
   }
 
@@ -295,11 +322,11 @@ async function activateSession(info: SessionInfo, announce: boolean): Promise<vo
   await loadZhsCourseList();
   updateSidebar();
   showHome();
-  if (announce) toast(platformMeta(info.platform).connectedToast, "success");
+  if (announce) toast(connected, "success");
 }
 
 async function startLogin(): Promise<void> {
-  if (store.loginStatus === "opening" || store.loginStatus === "waiting") return;
+  if (loginPending()) return;
   store.loginStatus = "opening";
   store.loginError = null;
   // Re-render after the click event finishes so the pressed button is not
@@ -325,10 +352,23 @@ function handleLoginClosed(): void {
   showConnect();
 }
 
+/** The login remembered from an earlier run is gone or could not be checked. */
+function handleSessionRestoreFailed(message: string): void {
+  if (store.session || store.loginStatus !== "restoring") return;
+  window.clearTimeout(restoreTimer);
+  store.loginStatus = "failed";
+  store.loginError = message;
+  showConnect();
+}
+
 async function subscribeAuthEvents(): Promise<void> {
   try {
-    await onSessionChanged((info) => void activateSession(info, true));
+    await onSessionChanged((info) => {
+      const restored = store.loginStatus === "restoring";
+      void activateSession(info, true, restored);
+    });
     await onLoginClosed(() => handleLoginClosed());
+    await onSessionRestoreFailed((message) => handleSessionRestoreFailed(message));
   } catch (error) {
     toast(errorText(error), "error");
   }
@@ -1211,13 +1251,39 @@ async function boot(): Promise<void> {
   }
 
   if (!store.session) {
-    showConnect();
+    // A login remembered from an earlier run is restored in the background.
+    // It arrives as a `session-changed` event, unless the check already
+    // ended without one.
+    const restore = await rememberedLoginState();
+    if (!store.session) {
+      if (restore.failure) {
+        store.loginStatus = "failed";
+        store.loginError = restore.failure;
+      } else if (restore.restoring) {
+        store.loginStatus = "restoring";
+        // The backend always reports how a restore ended; this only guards
+        // against a report that never reaches the window.
+        restoreTimer = window.setTimeout(
+          () => handleSessionRestoreFailed("恢复上次登录超时，请重新登录"),
+          30000,
+        );
+      }
+      showConnect();
+    }
     return;
   }
 
   // A restored session only exists inside Tauri; the demo backend is stateless
   // between page reloads.
   await activateSession(store.session, false);
+}
+
+async function rememberedLoginState(): Promise<RestoreStatus> {
+  try {
+    return await api.restoreStatus();
+  } catch {
+    return { restoring: false, failure: null };
+  }
 }
 
 void boot();

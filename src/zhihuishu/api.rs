@@ -1058,7 +1058,7 @@ fn parse_exception(value: &Value, label: &str) -> ZhsExceptionStatus {
 #[derive(Clone)]
 pub struct ZhsClient {
     http: Client,
-    jar: Arc<Jar>,
+    jar: Arc<dyn CookieStore>,
     keys: Arc<ModuleKeyCache>,
     user: Arc<Mutex<Option<ZhsUser>>>,
     // Boxed to keep `ZhsClient` (and the GUI session enum) small.
@@ -1066,8 +1066,10 @@ pub struct ZhsClient {
 }
 
 impl ZhsClient {
-    /// Build a client from an already populated cookie jar.
-    pub fn with_cookie_jar(jar: Arc<Jar>) -> Result<Self> {
+    /// Build a client from an already populated cookie jar. Accepts any
+    /// cookie store (`Jar`, `ScopeAwareJar`); reads go through the
+    /// `CookieStore` trait.
+    pub fn with_cookie_jar<C: CookieStore + 'static>(jar: Arc<C>) -> Result<Self> {
         Self::with_cookie_jar_and_endpoints(jar, ZhsEndpoints::default())
     }
 
@@ -1075,7 +1077,10 @@ impl ZhsClient {
     ///
     /// Integration tests use this hook to point every base URL at a local mock
     /// server; production code should keep [`ZhsEndpoints::default`].
-    pub fn with_cookie_jar_and_endpoints(jar: Arc<Jar>, endpoints: ZhsEndpoints) -> Result<Self> {
+    pub fn with_cookie_jar_and_endpoints<C: CookieStore + 'static>(
+        jar: Arc<C>,
+        endpoints: ZhsEndpoints,
+    ) -> Result<Self> {
         crypto::crypto_self_check()?;
         let http = Client::builder()
             .cookie_provider(Arc::clone(&jar))
@@ -1100,7 +1105,8 @@ impl ZhsClient {
             .context("failed to build the Zhihuishu HTTP client")?;
         Ok(Self {
             http,
-            jar,
+            // Upcast to the trait object; reads only need `CookieStore`.
+            jar: jar as Arc<dyn CookieStore>,
             keys: Arc::new(ModuleKeyCache::default()),
             user: Arc::new(Mutex::new(None)),
             endpoints: Box::new(endpoints),
