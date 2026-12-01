@@ -36,6 +36,7 @@ struct ProxyServer {
 }
 
 impl ProxyServer {
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     fn new(host: &str, port: u16, scheme: Option<&'static str>) -> Self {
         Self {
             scheme,
