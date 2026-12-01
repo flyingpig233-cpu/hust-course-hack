@@ -1,6 +1,6 @@
 name: Release
 
-# 打 tag `v*` 时构建 Windows x64 安装包（NSIS + MSI）并发布到 GitHub Releases。
+# 打 tag `v*` 时构建 Windows x64（NSIS + MSI）和 macOS 通用 DMG，并发布到 GitHub Releases。
 # 也可以在 Actions 页面手动运行：tag 留空则用 v<Cargo.toml 版本>，可勾选“存为草稿”。
 #
 # 发版流程：把 Cargo.toml / src-tauri/Cargo.toml / src-tauri/tauri.conf.json /
@@ -21,7 +21,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -31,31 +31,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows:
-    name: Windows x64 · build + publish
-    runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  metadata:
+    name: Validate release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # release notes 需要 tag 历史
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: package-lock.json
 
       - name: Resolve version and tag
         id: meta
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           version_from_toml() { grep -m1 '^version' "$1" | sed -E 's/.*"(.*)".*/\1/'; }
@@ -77,8 +66,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             TAG="$GITHUB_REF_NAME"
           else
-            TAG="${{ inputs.tag }}"
-            TAG="${TAG:-v$CARGO_VERSION}"
+            TAG="${INPUT_TAG:-v$CARGO_VERSION}"
           fi
 
           case "$TAG" in
@@ -93,6 +81,25 @@ jobs:
           echo "tag=$TAG" >>"$GITHUB_OUTPUT"
           echo "version=$CARGO_VERSION tag=$TAG"
 
+  windows:
+    name: Windows x64 · NSIS + MSI
+    needs: metadata
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
       - name: Install UI dependencies
         run: npm ci
 
@@ -106,9 +113,10 @@ jobs:
 
       - name: Stage release assets
         shell: bash
+        env:
+          VER: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
-          VER="${{ steps.meta.outputs.version }}"
           DEST=release-assets
           rm -rf "$DEST"
           mkdir -p "$DEST"
@@ -142,18 +150,62 @@ jobs:
           cp "$MSI_SRC" "$DEST/$(basename "$MSI_SRC" | tr ' ' '-')"
           ls -l "$DEST"
 
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-release-assets
+          path: release-assets/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  macos:
+    needs: metadata
+    uses: ./.github/workflows/macos-dmg.yml
+
+  publish:
+    name: Publish GitHub Release
+    needs: [metadata, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VER: ${{ needs.metadata.outputs.version }}
+      TAG: ${{ needs.metadata.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # release notes 需要 tag 历史
+
+      - name: Download Windows installers
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-release-assets
+          path: release-assets
+
+      - name: Download macOS installer
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-universal-dmg
+          path: release-assets
+
       - name: Write release notes
         shell: bash
         run: |
           set -euo pipefail
-          VER="${{ steps.meta.outputs.version }}"
-          TAG="${{ steps.meta.outputs.tag }}"
           shopt -s nullglob
           nsis_files=(release-assets/*-setup.exe)
           msi_files=(release-assets/*.msi)
-          shopt -u nullglob
-          NSIS=$(basename "${nsis_files[0]:-missing}")
-          MSI=$(basename "${msi_files[0]:-missing}")
+          dmg_files=(release-assets/*.dmg)
+          if [ "${#nsis_files[@]}" -ne 1 ] ||
+             [ "${#msi_files[@]}" -ne 1 ] ||
+             [ "${#dmg_files[@]}" -ne 1 ]; then
+            echo "预期各有一个 NSIS、MSI 和 DMG 安装包" >&2
+            exit 1
+          fi
+          NSIS=$(basename "${nsis_files[0]}")
+          MSI=$(basename "${msi_files[0]}")
+          DMG=$(basename "${dmg_files[0]}")
 
           PREV=$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null || true)
 
@@ -161,8 +213,10 @@ jobs:
             printf '## 安装\n\n'
             printf '| 平台 | 文件 | 说明 |\n| --- | --- | --- |\n'
             printf '| Windows x64 | `%s` | 图形界面安装器（NSIS），一般用户选这个 |\n' "$NSIS"
-            printf '| Windows x64 | `%s` | MSI 安装包，适合需要 MSI 部署的环境 |\n\n' "$MSI"
-            printf '安装包未做代码签名，Windows 可能提示“未知发布者”。WebView2 Runtime 在 Windows 10/11 上通常已自带。\n\n'
+            printf '| Windows x64 | `%s` | MSI 安装包，适合需要 MSI 部署的环境 |\n' "$MSI"
+            printf '| macOS | `%s` | 通用 DMG，支持 Apple Silicon 和 Intel |\n\n' "$DMG"
+            printf 'Windows 安装包未做代码签名，可能提示“未知发布者”。WebView2 Runtime 在 Windows 10/11 上通常已自带。\n\n'
+            printf 'macOS 应用使用 ad-hoc 签名，未经 Apple 公证。首次启动时可能需要在“系统设置 → 隐私与安全性”中允许打开。\n\n'
             printf '## 校验\n\n上面这些文件的 SHA-256 在 `SHA256SUMS.txt` 里。\n\n'
             printf '## 变更\n\n'
             if [ -n "$PREV" ]; then
@@ -179,28 +233,31 @@ jobs:
           set -euo pipefail
           cd release-assets
           # 显式列后缀：避免重跑时把上一次的 SHA256SUMS.txt 也算进去
-          sha256sum *.exe *.msi >SHA256SUMS.txt
+          sha256sum *.exe *.msi *.dmg >SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       # 发布失败时也能从这次 run 的 artifacts 里把安装包捞出来
       - name: Upload build output as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: windows-x64-release-assets
+          name: release-assets
           path: release-assets/*
+          if-no-files-found: error
+          overwrite: true
           retention-days: 7
 
       - name: Publish GitHub Release
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
           NAME="HUST Course Hack $TAG"
-          DRAFT="${{ inputs.draft }}"
 
           CREATE_FLAGS=()
           if [ "${DRAFT:-false}" = "true" ]; then CREATE_FLAGS+=(--draft); fi
-          if [ "$TAG" != "v${{ steps.meta.outputs.version }}" ]; then CREATE_FLAGS+=(--prerelease); fi
+          if [ "$TAG" != "v$VER" ]; then CREATE_FLAGS+=(--prerelease); fi
 
           git fetch --tags --force --quiet
 

@@ -1,7 +1,7 @@
 name: CI
 
 # 每次推到 main / PR 都跑：Rust 格式化 + clippy + 测试、桌面前端构建、
-# Windows 上 GUI crate 的 clippy。安装包与 Release 不在这里，见 release.yml。
+# Windows 上 GUI crate 的 clippy，以及 macOS 通用 DMG 构建。
 on:
   push:
     branches: [main]
@@ -95,3 +95,6 @@ jobs:
 
       - name: cargo clippy (GUI)
         run: cargo clippy -p hust-course-hack-gui --all-targets -- -D warnings
+
+  macos:
+    uses: ./.github/workflows/macos-dmg.yml

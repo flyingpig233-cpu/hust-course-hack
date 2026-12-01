@@ -1,0 +1,64 @@
+name: macOS DMG
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS · universal DMG
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install UI dependencies
+        run: npm ci
+
+      - name: Build universal DMG
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: npm run tauri build -- --ci --target universal-apple-darwin --bundles dmg
+
+      - name: Stage macOS installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          bundles=(target/universal-apple-darwin/release/bundle/dmg/*_"$version"_universal.dmg)
+          if [ "${#bundles[@]}" -ne 1 ]; then
+            echo "预期一个 macOS 通用 DMG，实际找到 ${#bundles[@]} 个" >&2
+            exit 1
+          fi
+
+          mkdir -p release-assets
+          name=$(basename "${bundles[0]}" | tr ' ' '-')
+          cp "${bundles[0]}" "release-assets/$name"
+
+      - name: Upload macOS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal-dmg
+          path: release-assets/*.dmg
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
