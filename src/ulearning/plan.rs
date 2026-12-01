@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use futures::{StreamExt, stream};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::{
@@ -24,6 +25,8 @@ use super::{
 
 /// Delay before the verification read so the server-side write is visible.
 const VERIFY_DELAY_MS: u64 = 500;
+/// Limit concurrent read-only requests while preparing a section.
+const PLAN_READ_CONCURRENCY: usize = 4;
 
 /// Classify one page from its metadata and parsed content.
 pub fn page_kind(page: &UlPage, content: &UlPageContent) -> UlPageKind {
@@ -225,8 +228,11 @@ async fn plan_section(
     }
 
     let mut page_plans = Vec::with_capacity(pages.len());
-    for page in &pages {
-        let content = match client.page_content(page.id).await {
+    let mut contents = stream::iter(&pages)
+        .map(|page| async move { (page, client.page_content(page.id).await) })
+        .buffered(PLAN_READ_CONCURRENCY);
+    while let Some((page, content)) = contents.next().await {
+        let content = match content {
             Ok(content) => content,
             Err(error) => {
                 plan.note = format!("页面「{}」内容读取失败：{error}", page.name);
@@ -244,8 +250,16 @@ async fn plan_section(
                 plan.note = format!("练习页「{}」没有题目", page.name);
                 return Ok(plan);
             }
-            for question in &content.questions {
-                match client.question_answer(question.question_id, page.id).await {
+            let mut answer_reads = stream::iter(&content.questions)
+                .map(|question| async move {
+                    (
+                        question,
+                        client.question_answer(question.question_id, page.id).await,
+                    )
+                })
+                .buffered(PLAN_READ_CONCURRENCY);
+            while let Some((question, result)) = answer_reads.next().await {
+                match result {
                     Ok(answer) if !answer.is_empty() => answers.push(UlQuestionAnswer {
                         question_id: question.question_id,
                         score: question.score,
