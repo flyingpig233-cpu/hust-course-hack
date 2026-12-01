@@ -679,6 +679,39 @@ smartcourse.hust.edu.cn\tFALSE\t/\tTRUE\t1793258235\twebsite_fid\t42
         assert!(header.contains("long-lived=alive"));
     }
 
+    /// The review's second case: a `Max-Age` with no `Expires` at all must
+    /// still be honored — a positive age stores a timed cookie, a zero age
+    /// deletes the stored identity rather than leaving a session cookie.
+    #[test]
+    fn max_age_alone_without_expires_is_honored() {
+        let url = Url::parse("https://smartcourse.hust.edu.cn/work").unwrap();
+        let jar = jar_from_records(vec![CookieRecord {
+            domain: "smartcourse.hust.edu.cn".into(),
+            include_subdomains: false,
+            path: "/".into(),
+            secure: false,
+            expires: 0,
+            name: "session".into(),
+            value: "old".into(),
+        }])
+        .unwrap();
+
+        let timed =
+            reqwest::header::HeaderValue::from_str("timed=alive; Path=/; Max-Age=3600").unwrap();
+        reqwest::cookie::CookieStore::set_cookies(&*jar, &mut std::iter::once(&timed), &url);
+        assert!(jar.cookie_header_for(&url).unwrap().contains("timed=alive"));
+
+        let delete =
+            reqwest::header::HeaderValue::from_str("session=gone; Path=/; Max-Age=0").unwrap();
+        reqwest::cookie::CookieStore::set_cookies(&*jar, &mut std::iter::once(&delete), &url);
+        let header = jar.cookie_header_for(&url).unwrap();
+        assert!(
+            !header.contains("session="),
+            "Max-Age=0 must delete: {header}"
+        );
+        assert!(header.contains("timed=alive"));
+    }
+
     #[test]
     fn nonpositive_max_age_deletes_only_the_matching_identity() {
         let jar = jar_from_records(vec![

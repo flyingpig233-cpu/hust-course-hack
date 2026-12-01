@@ -465,6 +465,10 @@ mod tests {
             match_reply("该说法不正确。", &judge),
             Some(vec!["错".to_string()])
         );
+        assert_eq!(
+            match_reply("正确答案：该说法不正确", &judge),
+            Some(vec!["错".to_string()])
+        );
         assert_eq!(match_reply("对", &judge), Some(vec!["对".to_string()]));
         // Answered with a letter instead.
         assert_eq!(match_reply("A", &judge), Some(vec!["对".to_string()]));
@@ -480,6 +484,9 @@ mod tests {
             "对还是错",
             "对 B",
             "对？",
+            "对，错",
+            "正确答案：不对",
+            "错?",
         ] {
             assert_eq!(match_reply(reply, &judge), None, "reply: {reply}");
         }
