@@ -9,10 +9,16 @@
 | 文件 | 内容 |
 | --- | --- |
 | `courses.json` | 清洗后的抓取结果：7 门课程、章节目录、任务点、测验题目、平台答案、提交得分 |
-| `answer-bank.json` | 结构化答案库：课程树 + 117 份测验作业 + 541 道题 + 题号索引 + 题干索引 |
+| `answer-bank.json` | 结构化答案库，含 122 份测验的 546 道题，以及题号和题干索引 |
 | `README.md` | 本说明 |
 
-## 总量（2026-10-22 提交后重新抓取）
+## 国家安全教育补录
+
+另一个教学班的 44 份测验共有 162 道题，157 道可以按原题库的题干索引匹配。其余 5 道分属 5 份测验，仅补录这 5 道。题号为 `538616`、`538625`、`538634`、`538641`、`538661`。
+
+这 5 道题的导出页面均未提供标准答案。答案依据本版题干、选项和旧版批改记录推定，标记为 `variant_inference`。其中 `538616` 和 `538634` 的填空措辞仍待平台确认。补录后题库包含 8 条课程记录，其中《国家安全教育》有两个课程 ID。原始样本 `courses.json` 的范围见下表。
+
+## 原始样本统计（2026-10-22 提交后重新抓取）
 
 - 课程 7 门；其中 3 门有测验题（大学英语词汇解析(一)、学术英语读写(一)、国家安全教育）。
 - 测验作业 117 份，题目 541 道：
@@ -54,7 +60,7 @@
 
 | 字段 | 说明 |
 | --- | --- |
-| `question_id` | 平台题目 id，541 道题全局唯一 |
+| `question_id` | 平台题目 id，在题库中唯一 |
 | `question_type` | `单选题` / `多选题` / `填空题` / `判断题` / `简答题` |
 | `stem` | 题干 |
 | `options` | `[{label, text}]`；部分英语判断题页面没有选项，此时为空数组 |
@@ -64,7 +70,7 @@
 | `answer_blanks` | 填空题按空拆分；多空题如 `["人民安全","政治安全","经济安全"]` |
 | `accepted_answers` | 平台接受的答案集合；填空题可能有多个可接受写法 |
 | `source` | `platform`（平台答案/满分确认）或 `model`（修正推断或旧模型答案） |
-| `source_detail` | `page_correct_answer` / `full_score_confirmed` / `score_corrected_judgment` / `score_corrected_inference` |
+| `source_detail` | `page_correct_answer` / `full_score_confirmed` / `score_corrected_judgment` / `score_corrected_inference` / `variant_inference` |
 | `confidence` | `high` / `medium` / `low` |
 | `note` | 作答/修正说明 |
 | `my_answer` | 平台记录的本次提交答案 |
