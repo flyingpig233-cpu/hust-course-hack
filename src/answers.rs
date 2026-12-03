@@ -283,10 +283,24 @@ mod tests {
     #[test]
     fn loads_the_full_test_bank() {
         let bank = bank();
-        assert_eq!(bank.len(), 541);
+        assert_eq!(bank.len(), 546);
         assert_eq!(bank.by_id("676210").unwrap().answer, "B");
         assert_eq!(bank.by_id("681357").unwrap().answer_blanks.len(), 3);
-        assert_eq!(AnswerBank::builtin().unwrap().len(), 541);
+        assert_eq!(AnswerBank::builtin().unwrap().len(), bank.len());
+    }
+
+    #[test]
+    fn ecology_variants_keep_their_own_blank_count() {
+        let bank = bank();
+        let check = |id: &str, blanks: &[&str]| {
+            let entry = bank.by_id(id).unwrap();
+            let question = question("unknown-id", &entry.stem);
+            let matched = bank.lookup(&question).unwrap();
+            assert_eq!(matched.question_id, id);
+            assert_eq!(matched.answer_blanks, blanks);
+        };
+        check("538634", &["生物环境"]);
+        check("681254", &["生物", "非生物"]);
     }
 
     #[test]

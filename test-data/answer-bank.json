@@ -3,31 +3,32 @@
   "generated_at_unix": 1792666774,
   "source_crawl": "courses.json",
   "stats": {
-    "courses_total": 7,
-    "courses_with_quizzes": 3,
-    "quiz_works": 117,
-    "questions_total": 541,
+    "courses_total": 8,
+    "courses_with_quizzes": 4,
+    "quiz_works": 122,
+    "questions_total": 546,
     "questions_with_platform_correct_answer": 386,
     "questions_full_score_confirmed": 139,
     "questions_score_corrected": 16,
-    "questions_model_only": 0,
+    "questions_model_only": 5,
     "by_question_type": {
-      "单选题": 298,
-      "多选题": 53,
-      "填空题": 92,
+      "单选题": 299,
+      "多选题": 54,
+      "填空题": 95,
       "判断题": 96,
       "简答题": 2
     },
     "by_confidence": {
-      "high": 536,
-      "medium": 3,
+      "high": 539,
+      "medium": 5,
       "low": 2
     },
     "by_source_detail": {
       "page_correct_answer": 386,
       "full_score_confirmed": 139,
       "score_corrected_judgment": 8,
-      "score_corrected_inference": 8
+      "score_corrected_inference": 8,
+      "variant_inference": 5
     },
     "by_course": [
       {
@@ -99,6 +100,16 @@
         "full_score_confirmed": 0,
         "score_corrected": 0,
         "model_only": 0
+      },
+      {
+        "course_id": "17310000020006",
+        "name": "国家安全教育",
+        "works": 5,
+        "questions": 5,
+        "platform_correct": 0,
+        "full_score_confirmed": 0,
+        "score_corrected": 0,
+        "model_only": 5
       }
     ],
     "duplicate_stems": [
@@ -133,7 +144,9 @@
     "medium_confidence_question_ids": [
       "676495",
       "676512",
-      "676583"
+      "676583",
+      "538616",
+      "538634"
     ],
     "score_corrected_question_ids": [
       "676444",
@@ -21445,6 +21458,302 @@
       "name": "华科大校史与大学精神（思政）",
       "title": "华科大校史与大学精神（思政）",
       "chapters": []
+    },
+    {
+      "course_id": "17310000020006",
+      "name": "国家安全教育",
+      "title": "国家安全教育",
+      "chapters": [
+        {
+          "id": "404208",
+          "title": "经济安全",
+          "number": "6",
+          "level": 1,
+          "is_leaf": false,
+          "children": [
+            {
+              "id": "404236",
+              "title": "经济安全面临的风险挑战",
+              "number": "6.3",
+              "level": 2,
+              "is_leaf": true,
+              "quizzes": [
+                {
+                  "work_id": "3664aafce9a84e3aa163ad933755f085",
+                  "work_name": "经济安全测试题03",
+                  "knowledge_id": "404236",
+                  "chapter_path": [
+                    "6 经济安全",
+                    "6.3 经济安全面临的风险挑战"
+                  ],
+                  "card_index": 1,
+                  "card_title": "card 1",
+                  "questions": [
+                    {
+                      "question_id": "538616",
+                      "question_type": "填空题",
+                      "stem": "维护我国基本经济制度安全，从所有制结构上看，要坚持____、____。（10.0分）",
+                      "options": [],
+                      "source": "model",
+                      "source_detail": "variant_inference",
+                      "confidence": "medium",
+                      "note": "参照 681118 的平台答案。此版本在题干中明确限定所有制结构，两个空的顺序相同。",
+                      "answer": "公有制主体不动摇；国有经济主导作用不动摇",
+                      "answer_labels": [],
+                      "answer_text": "公有制主体不动摇；国有经济主导作用不动摇",
+                      "answer_blanks": [
+                        "公有制主体不动摇",
+                        "国有经济主导作用不动摇"
+                      ],
+                      "accepted_answers": [],
+                      "correct_answer": null,
+                      "my_answer": null,
+                      "score": null,
+                      "answered_correctly": null
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "404211",
+          "title": "数据安全",
+          "number": "9",
+          "level": 1,
+          "is_leaf": false,
+          "children": [
+            {
+              "id": "404239",
+              "title": "数据安全的重要意义",
+              "number": "9.2",
+              "level": 2,
+              "is_leaf": true,
+              "quizzes": [
+                {
+                  "work_id": "6d8549fef1004818af6fe1a4150533f4",
+                  "work_name": "数据安全测试题02",
+                  "knowledge_id": "404239",
+                  "chapter_path": [
+                    "9 数据安全",
+                    "9.2 数据安全的重要意义"
+                  ],
+                  "card_index": 1,
+                  "card_title": "card 1",
+                  "questions": [
+                    {
+                      "question_id": "538625",
+                      "question_type": "单选题",
+                      "stem": "切片2:(3小节)(单选)下面关于数据安全的意义，说法不正确的是?( )（10.0分）",
+                      "options": [
+                        {
+                          "label": "A",
+                          "text": "数据安全成为国与国对抗斗争的前沿阵地"
+                        },
+                        {
+                          "label": "B",
+                          "text": "数据安全是社会稳定与进步的公共防线"
+                        },
+                        {
+                          "label": "C",
+                          "text": "数据安全与总体国家安全观的每一个安全息息相关"
+                        },
+                        {
+                          "label": "D",
+                          "text": "数据安全与数字经济发展没有必然联系"
+                        }
+                      ],
+                      "source": "model",
+                      "source_detail": "variant_inference",
+                      "confidence": "high",
+                      "note": "此版本要求选出不正确的说法。D 否认数据安全与数字经济发展有关，符合题意。",
+                      "answer": "D",
+                      "answer_labels": [
+                        "D"
+                      ],
+                      "answer_text": "数据安全与数字经济发展没有必然联系",
+                      "answer_blanks": [],
+                      "accepted_answers": [],
+                      "correct_answer": null,
+                      "my_answer": null,
+                      "score": null,
+                      "answered_correctly": null
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "404212",
+          "title": "生态安全",
+          "number": "10",
+          "level": 1,
+          "is_leaf": false,
+          "children": [
+            {
+              "id": "404242",
+              "title": "生态的定义、生态安全的内涵及我国生态安全面临的风险和挑战",
+              "number": "10.1",
+              "level": 2,
+              "is_leaf": true,
+              "quizzes": [
+                {
+                  "work_id": "7e0200b3b76b4d668a26ac6932e1236a",
+                  "work_name": "生态安全测试题01",
+                  "knowledge_id": "404242",
+                  "chapter_path": [
+                    "10 生态安全",
+                    "10.1 生态的定义、生态安全的内涵及我国生态安全面临的风险和挑战"
+                  ],
+                  "card_index": 1,
+                  "card_title": "card 1",
+                  "questions": [
+                    {
+                      "question_id": "538634",
+                      "question_type": "填空题",
+                      "stem": "(填空题)生态是生物在一定自然环境下的生存和发展状态，是生物及其周围环境，包括____和非生物环境，相互关系的总称。（10.0分）",
+                      "options": [],
+                      "source": "model",
+                      "source_detail": "variant_inference",
+                      "confidence": "medium",
+                      "note": "此版本只留一个空，与题干中已给出的“非生物环境”并列。681254 的双空答案不适用于此处。",
+                      "answer": "生物环境",
+                      "answer_labels": [],
+                      "answer_text": "生物环境",
+                      "answer_blanks": [
+                        "生物环境"
+                      ],
+                      "accepted_answers": [],
+                      "correct_answer": null,
+                      "my_answer": null,
+                      "score": null,
+                      "answered_correctly": null
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "404243",
+              "title": "我国维护生态安全的途径、方法和意义",
+              "number": "10.2",
+              "level": 2,
+              "is_leaf": true,
+              "quizzes": [
+                {
+                  "work_id": "9f5661cc159440c98e68e60d704d0c2a",
+                  "work_name": "生态安全测试题02",
+                  "knowledge_id": "404243",
+                  "chapter_path": [
+                    "10 生态安全",
+                    "10.2 我国维护生态安全的途径、方法和意义"
+                  ],
+                  "card_index": 1,
+                  "card_title": "card 1",
+                  "questions": [
+                    {
+                      "question_id": "538641",
+                      "question_type": "填空题",
+                      "stem": "填空题生态安全的意义包括:①生态安全是人类生存发展的基本条件;②生态安全是经济发展、资源可持续利用的基本保障;③生态安全是政治安全和社会安全的____。（10.0分）",
+                      "options": [],
+                      "source": "model",
+                      "source_detail": "variant_inference",
+                      "confidence": "high",
+                      "note": "参照 681297 的平台答案。此版本补全了第三项开头的“生态安全”，所问的空相同。",
+                      "answer": "基石",
+                      "answer_labels": [],
+                      "answer_text": "基石",
+                      "answer_blanks": [
+                        "基石"
+                      ],
+                      "accepted_answers": [],
+                      "correct_answer": null,
+                      "my_answer": null,
+                      "score": null,
+                      "answered_correctly": null
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "404213",
+          "title": "国土安全",
+          "number": "11",
+          "level": 1,
+          "is_leaf": false,
+          "children": [
+            {
+              "id": "404249",
+              "title": "大学生树立正确的国土安全观",
+              "number": "11.3",
+              "level": 2,
+              "is_leaf": true,
+              "quizzes": [
+                {
+                  "work_id": "bcd5eab48b5f48f6938cad119a90e522",
+                  "work_name": "国土安全测试题03",
+                  "knowledge_id": "404249",
+                  "chapter_path": [
+                    "11 国土安全",
+                    "11.3 大学生树立正确的国土安全观"
+                  ],
+                  "card_index": 1,
+                  "card_title": "card 1",
+                  "questions": [
+                    {
+                      "question_id": "538661",
+                      "question_type": "多选题",
+                      "stem": "公民和组织应当履行下列维护国家安全的义务:（ ）等，即保守所知悉的国家秘密;法律、行政法规规定的其他义务。（10.0分）",
+                      "options": [
+                        {
+                          "label": "A",
+                          "text": "遵守宪法、法律法规关于国土安全的有关规定;"
+                        },
+                        {
+                          "label": "B",
+                          "text": "及时报告危害国土安全活动的线索;如实提供所知悉的涉及危害国土安全活动的证据;"
+                        },
+                        {
+                          "label": "C",
+                          "text": "为国家安土工作提供便利条件或者其他协助;"
+                        },
+                        {
+                          "label": "D",
+                          "text": "向国家安全机关、公安机关和有关军事机关提供必要的支持和协助;"
+                        }
+                      ],
+                      "source": "model",
+                      "source_detail": "variant_inference",
+                      "confidence": "high",
+                      "note": "参照 681307 的平台答案并核对《国家安全法》第七十七条。四个选项沿用旧题措辞，题干有文字修订。",
+                      "answer": "ABCD",
+                      "answer_labels": [
+                        "A",
+                        "B",
+                        "C",
+                        "D"
+                      ],
+                      "answer_text": "遵守宪法、法律法规关于国土安全的有关规定; / 及时报告危害国土安全活动的线索;如实提供所知悉的涉及危害国土安全活动的证据; / 为国家安土工作提供便利条件或者其他协助; / 向国家安全机关、公安机关和有关军事机关提供必要的支持和协助;",
+                      "answer_blanks": [],
+                      "accepted_answers": [],
+                      "correct_answer": null,
+                      "my_answer": null,
+                      "score": null,
+                      "answered_correctly": null
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ],
   "question_index": {
@@ -45404,6 +45713,194 @@
       "score": "10.0",
       "answered_correctly": true,
       "correct_answer": "ABCD"
+    },
+    "538616": {
+      "course_id": "17310000020006",
+      "course_name": "国家安全教育",
+      "knowledge_id": "404236",
+      "chapter_path": [
+        "6 经济安全",
+        "6.3 经济安全面临的风险挑战"
+      ],
+      "work_id": "3664aafce9a84e3aa163ad933755f085",
+      "work_name": "经济安全测试题03",
+      "question_id": "538616",
+      "question_type": "填空题",
+      "stem": "维护我国基本经济制度安全，从所有制结构上看，要坚持____、____。（10.0分）",
+      "options": [],
+      "source": "model",
+      "source_detail": "variant_inference",
+      "confidence": "medium",
+      "note": "参照 681118 的平台答案。此版本在题干中明确限定所有制结构，两个空的顺序相同。",
+      "answer": "公有制主体不动摇；国有经济主导作用不动摇",
+      "answer_labels": [],
+      "answer_text": "公有制主体不动摇；国有经济主导作用不动摇",
+      "answer_blanks": [
+        "公有制主体不动摇",
+        "国有经济主导作用不动摇"
+      ],
+      "accepted_answers": [],
+      "correct_answer": null,
+      "my_answer": null,
+      "score": null,
+      "answered_correctly": null
+    },
+    "538625": {
+      "course_id": "17310000020006",
+      "course_name": "国家安全教育",
+      "knowledge_id": "404239",
+      "chapter_path": [
+        "9 数据安全",
+        "9.2 数据安全的重要意义"
+      ],
+      "work_id": "6d8549fef1004818af6fe1a4150533f4",
+      "work_name": "数据安全测试题02",
+      "question_id": "538625",
+      "question_type": "单选题",
+      "stem": "切片2:(3小节)(单选)下面关于数据安全的意义，说法不正确的是?( )（10.0分）",
+      "options": [
+        {
+          "label": "A",
+          "text": "数据安全成为国与国对抗斗争的前沿阵地"
+        },
+        {
+          "label": "B",
+          "text": "数据安全是社会稳定与进步的公共防线"
+        },
+        {
+          "label": "C",
+          "text": "数据安全与总体国家安全观的每一个安全息息相关"
+        },
+        {
+          "label": "D",
+          "text": "数据安全与数字经济发展没有必然联系"
+        }
+      ],
+      "source": "model",
+      "source_detail": "variant_inference",
+      "confidence": "high",
+      "note": "此版本要求选出不正确的说法。D 否认数据安全与数字经济发展有关，符合题意。",
+      "answer": "D",
+      "answer_labels": [
+        "D"
+      ],
+      "answer_text": "数据安全与数字经济发展没有必然联系",
+      "answer_blanks": [],
+      "accepted_answers": [],
+      "correct_answer": null,
+      "my_answer": null,
+      "score": null,
+      "answered_correctly": null
+    },
+    "538634": {
+      "course_id": "17310000020006",
+      "course_name": "国家安全教育",
+      "knowledge_id": "404242",
+      "chapter_path": [
+        "10 生态安全",
+        "10.1 生态的定义、生态安全的内涵及我国生态安全面临的风险和挑战"
+      ],
+      "work_id": "7e0200b3b76b4d668a26ac6932e1236a",
+      "work_name": "生态安全测试题01",
+      "question_id": "538634",
+      "question_type": "填空题",
+      "stem": "(填空题)生态是生物在一定自然环境下的生存和发展状态，是生物及其周围环境，包括____和非生物环境，相互关系的总称。（10.0分）",
+      "options": [],
+      "source": "model",
+      "source_detail": "variant_inference",
+      "confidence": "medium",
+      "note": "此版本只留一个空，与题干中已给出的“非生物环境”并列。681254 的双空答案不适用于此处。",
+      "answer": "生物环境",
+      "answer_labels": [],
+      "answer_text": "生物环境",
+      "answer_blanks": [
+        "生物环境"
+      ],
+      "accepted_answers": [],
+      "correct_answer": null,
+      "my_answer": null,
+      "score": null,
+      "answered_correctly": null
+    },
+    "538641": {
+      "course_id": "17310000020006",
+      "course_name": "国家安全教育",
+      "knowledge_id": "404243",
+      "chapter_path": [
+        "10 生态安全",
+        "10.2 我国维护生态安全的途径、方法和意义"
+      ],
+      "work_id": "9f5661cc159440c98e68e60d704d0c2a",
+      "work_name": "生态安全测试题02",
+      "question_id": "538641",
+      "question_type": "填空题",
+      "stem": "填空题生态安全的意义包括:①生态安全是人类生存发展的基本条件;②生态安全是经济发展、资源可持续利用的基本保障;③生态安全是政治安全和社会安全的____。（10.0分）",
+      "options": [],
+      "source": "model",
+      "source_detail": "variant_inference",
+      "confidence": "high",
+      "note": "参照 681297 的平台答案。此版本补全了第三项开头的“生态安全”，所问的空相同。",
+      "answer": "基石",
+      "answer_labels": [],
+      "answer_text": "基石",
+      "answer_blanks": [
+        "基石"
+      ],
+      "accepted_answers": [],
+      "correct_answer": null,
+      "my_answer": null,
+      "score": null,
+      "answered_correctly": null
+    },
+    "538661": {
+      "course_id": "17310000020006",
+      "course_name": "国家安全教育",
+      "knowledge_id": "404249",
+      "chapter_path": [
+        "11 国土安全",
+        "11.3 大学生树立正确的国土安全观"
+      ],
+      "work_id": "bcd5eab48b5f48f6938cad119a90e522",
+      "work_name": "国土安全测试题03",
+      "question_id": "538661",
+      "question_type": "多选题",
+      "stem": "公民和组织应当履行下列维护国家安全的义务:（ ）等，即保守所知悉的国家秘密;法律、行政法规规定的其他义务。（10.0分）",
+      "options": [
+        {
+          "label": "A",
+          "text": "遵守宪法、法律法规关于国土安全的有关规定;"
+        },
+        {
+          "label": "B",
+          "text": "及时报告危害国土安全活动的线索;如实提供所知悉的涉及危害国土安全活动的证据;"
+        },
+        {
+          "label": "C",
+          "text": "为国家安土工作提供便利条件或者其他协助;"
+        },
+        {
+          "label": "D",
+          "text": "向国家安全机关、公安机关和有关军事机关提供必要的支持和协助;"
+        }
+      ],
+      "source": "model",
+      "source_detail": "variant_inference",
+      "confidence": "high",
+      "note": "参照 681307 的平台答案并核对《国家安全法》第七十七条。四个选项沿用旧题措辞，题干有文字修订。",
+      "answer": "ABCD",
+      "answer_labels": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ],
+      "answer_text": "遵守宪法、法律法规关于国土安全的有关规定; / 及时报告危害国土安全活动的线索;如实提供所知悉的涉及危害国土安全活动的证据; / 为国家安土工作提供便利条件或者其他协助; / 向国家安全机关、公安机关和有关军事机关提供必要的支持和协助;",
+      "answer_blanks": [],
+      "accepted_answers": [],
+      "correct_answer": null,
+      "my_answer": null,
+      "score": null,
+      "answered_correctly": null
     }
   },
   "stem_index": {
@@ -47027,6 +47524,21 @@
     ],
     "多选题社会安全事件主要包括以及暴力恐怖主义活动和社会群体性事件等重大安全事件直接对人民群众生命财产安全造成威胁严重影响我国社会安全100分": [
       "681213"
+    ],
+    "维护我国基本经济制度安全从所有制结构上看要坚持100分": [
+      "538616"
+    ],
+    "切片23小节单选下面关于数据安全的意义说法不正确的是100分": [
+      "538625"
+    ],
+    "填空题生态是生物在一定自然环境下的生存和发展状态是生物及其周围环境包括和非生物环境相互关系的总称100分": [
+      "538634"
+    ],
+    "填空题生态安全的意义包括1生态安全是人类生存发展的基本条件2生态安全是经济发展资源可持续利用的基本保障3生态安全是政治安全和社会安全的100分": [
+      "538641"
+    ],
+    "公民和组织应当履行下列维护国家安全的义务等即保守所知悉的国家秘密法律行政法规规定的其他义务100分": [
+      "538661"
     ]
   }
 }
